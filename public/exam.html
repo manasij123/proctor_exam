@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exam in Progress</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="no-select">
+<div id="gate" class="overlay">
+  <div class="card">
+    <h2 id="gateTitle">Ready to begin</h2>
+    <p id="gateMsg">The exam opens in fullscreen with your webcam on. The timer starts when you click below.</p>
+    <button id="gateBtn">Enter fullscreen &amp; start</button>
+    <div class="error" id="gateErr"></div>
+  </div>
+</div>
+
+<div id="warn" class="overlay hidden">
+  <div class="card">
+    <h2 style="color:var(--danger)">Warning</h2>
+    <p id="warnMsg"></p>
+    <p class="muted" id="warnCount"></p>
+    <button id="warnBtn">Return to exam (fullscreen)</button>
+  </div>
+</div>
+
+<div id="done" class="overlay hidden">
+  <div class="card">
+    <h2>Exam submitted</h2>
+    <p id="doneMsg">Your answers have been submitted. You may close this window.</p>
+    <a class="btn" href="/student.html">Back to portal</a>
+  </div>
+</div>
+
+<div class="exam-layout hidden" id="examUI">
+  <div>
+    <div class="card">
+      <div class="row"><h2 style="margin:0" id="title"></h2><span class="shrink muted" id="saveState"></span></div>
+    </div>
+    <div class="card" id="qCard"></div>
+    <div class="row">
+      <button class="secondary shrink" id="prev">← Previous</button>
+      <button class="secondary shrink" id="next">Next →</button>
+      <span></span>
+      <button class="shrink" id="submitBtn">Submit exam</button>
+    </div>
+  </div>
+  <aside class="side">
+    <div class="card">
+      <div class="muted">Time left</div>
+      <div class="timer" id="timer">--:--</div>
+    </div>
+    <div class="card">
+      <video id="cam" class="cam" autoplay muted playsinline></video>
+      <div class="muted" id="camState" style="margin-top:6px">Camera on · being proctored</div>
+      <div class="muted" id="violState"></div>
+    </div>
+    <div class="card"><div class="muted" style="margin-bottom:6px">Questions</div><div class="qnav" id="qnav"></div></div>
+  </aside>
+</div>
+<canvas id="canvas" width="320" height="240" class="hidden"></canvas>
+<script src="/common.js"></script>
+<script src="/exam.js"></script>
+</body>
+</html>

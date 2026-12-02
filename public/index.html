@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proctored Exam</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main>
+  <div class="card narrow">
+    <h2>Proctored Exam</h2>
+    <div class="tabs">
+      <button id="tabLogin">Log in</button>
+      <button id="tabReg" class="secondary">Register</button>
+    </div>
+
+    <form id="loginForm">
+      <label>Email</label><input name="email" type="email" required autocomplete="email">
+      <label>Password</label><input name="password" type="password" required autocomplete="current-password">
+      <p><button type="submit">Log in</button></p>
+    </form>
+
+    <form id="regForm" class="hidden">
+      <label>I am a</label>
+      <select name="role" id="roleSel"><option value="student">Student</option><option value="teacher">Teacher</option></select>
+      <label>Full name</label><input name="name" required>
+      <div id="rollWrap"><label>Roll number</label><input name="rollNo"></div>
+      <label>Email</label><input name="email" type="email" required autocomplete="email">
+      <label>Password (min 6 characters)</label><input name="password" type="password" minlength="6" required autocomplete="new-password">
+      <div id="codeWrap" class="hidden"><label>Teacher registration code</label><input name="teacherCode"><div class="muted">Shown in the server console when it starts.</div></div>
+      <p><button type="submit">Create account</button></p>
+    </form>
+    <div class="error" id="err"></div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+  const go = (u) => { location.href = u.role === 'teacher' ? '/teacher.html' : '/student.html'; };
+  if (Auth.token && Auth.user) go(Auth.user);
+
+  const showReg = (on) => {
+    $('#loginForm').classList.toggle('hidden', on); $('#regForm').classList.toggle('hidden', !on);
+    $('#tabLogin').classList.toggle('secondary', on); $('#tabReg').classList.toggle('secondary', !on);
+    $('#err').textContent = '';
+  };
+  $('#tabLogin').onclick = () => showReg(false);
+  $('#tabReg').onclick = () => showReg(true);
+  $('#roleSel').onchange = (e) => {
+    const t = e.target.value === 'teacher';
+    $('#codeWrap').classList.toggle('hidden', !t); $('#rollWrap').classList.toggle('hidden', t);
+  };
+
+  async function submit(form, url) {
+    $('#err').textContent = '';
+    try {
+      const data = await api('POST', url, Object.fromEntries(new FormData(form)));
+      Auth.set(data.token, data.user); go(data.user);
+    } catch (e) { $('#err').textContent = e.message; }
+  }
+  $('#loginForm').onsubmit = (e) => { e.preventDefault(); submit(e.target, '/api/login'); };
+  $('#regForm').onsubmit = (e) => { e.preventDefault(); submit(e.target, '/api/register'); };
+</script>
+</body>
+</html>

@@ -1,0 +1,97 @@
+// API end-to-end test: teacher creates exam, student takes it with proctoring events, teacher grades.
+// Run: npm test
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'proctor-test-'));
+process.env.TEACHER_CODE = 'test-code';
+const { app } = require('../server');
+
+const PIXEL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+
+(async () => {
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, url, body, token) => {
+    const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body && JSON.stringify(body) });
+    const ct = r.headers.get('content-type') || '';
+    return { status: r.status, body: ct.includes('json') ? await r.json() : await r.text() };
+  };
+  try {
+    // Teacher signup requires the code.
+    assert.equal((await call('POST', '/api/register', { name: 'T', email: 't@x.com', password: 'secret1', role: 'teacher', teacherCode: 'bad' })).status, 403);
+    const t = (await call('POST', '/api/register', { name: 'Teacher', email: 't@x.com', password: 'secret1', role: 'teacher', teacherCode: 'test-code' })).body.token;
+    const s = (await call('POST', '/api/register', { name: 'Stu', email: 's@x.com', password: 'secret1', rollNo: 'R1' })).body.token;
+    assert.ok(t && s);
+    assert.equal((await call('POST', '/api/login', { email: 's@x.com', password: 'nope' })).status, 401);
+
+    // Students cannot create exams.
+    assert.equal((await call('POST', '/api/exams', {}, s)).status, 403);
+
+    const ex = await call('POST', '/api/exams', {
+      title: 'Quiz 1', durationMin: 10, maxViolations: 3,
+      questions: [
+        { type: 'mcq', text: '2+2?', options: ['3', '4'], correct: 1, marks: 2 },
+        { type: 'mcq', text: 'Sky?', options: ['blue', 'green'], correct: 0, marks: 2 },
+        { type: 'text', text: 'Explain gravity', marks: 6 },
+      ],
+    }, t);
+    assert.equal(ex.status, 200);
+    const exam = ex.body.exam;
+
+    const join = await call('POST', '/api/join', { accessCode: exam.accessCode.toLowerCase() }, s);
+    assert.equal(join.status, 200);
+    const st = await call('POST', `/api/exams/${exam.id}/start`, { env: { screens: 'single' } }, s);
+    assert.equal(st.status, 200);
+    assert.ok(st.body.questions.every((q) => q.correct === undefined), 'correct answers must not leak');
+    const aid = st.body.attempt.id;
+    const qs = Object.fromEntries(exam.questions.map((q) => [q.text, q.id]));
+
+    assert.equal((await call('PUT', `/api/attempts/${aid}/answers`, { answers: { [qs['2+2?']]: 1, [qs['Sky?']]: 1, [qs['Explain gravity']]: 'Mass attracts mass.' } }, s)).status, 200);
+    const ev = await call('POST', `/api/attempts/${aid}/events`, { events: [{ type: 'tab_hidden' }, { type: 'copy' }, { type: 'bogus' }] }, s);
+    assert.deepEqual([ev.body.violations, ev.body.status], [1, 'in_progress']);
+    assert.equal((await call('POST', `/api/attempts/${aid}/snapshot`, { image: PIXEL, kind: 'start' }, s)).status, 200);
+    assert.equal((await call('POST', `/api/attempts/${aid}/snapshot`, { image: 'data:text/html;base64,AAAA' }, s)).status, 400);
+
+    // Editing is blocked once attempts exist.
+    assert.equal((await call('PUT', `/api/exams/${exam.id}`, { ...exam }, t)).status, 409);
+
+    assert.equal((await call('POST', `/api/attempts/${aid}/submit`, {}, s)).status, 200);
+    assert.equal((await call('POST', `/api/exams/${exam.id}/start`, {}, s)).status, 409, 'single attempt');
+
+    const res = await call('GET', `/api/exams/${exam.id}/attempts`, null, t);
+    const a = res.body.attempts[0];
+    assert.deepEqual([a.score, a.total, a.pendingGrading, a.suspicion, a.violations], [2, 10, 1, 5, 1]);
+
+    const g = await call('POST', `/api/attempts/${aid}/grade`, { marks: { [qs['Explain gravity']]: 4 } }, t);
+    assert.deepEqual([g.body.attempt.score, g.body.attempt.pendingGrading], [6, 0]);
+    assert.equal((await call('POST', `/api/attempts/${aid}/grade`, { marks: { [qs['Explain gravity']]: 99 } }, t)).status, 400);
+
+    const detail = await call('GET', `/api/attempts/${aid}`, null, t);
+    const snap = detail.body.attempt.snapshots[0].file;
+    assert.equal((await call('GET', `/api/snapshots/${aid}/${snap}?token=${t}`)).status, 200);
+    assert.equal((await call('GET', `/api/snapshots/${aid}/${snap}?token=${s}`)).status, 403, 'students cannot view photos');
+
+    const csv = await call('GET', `/api/exams/${exam.id}/export.csv?token=${t}`);
+    assert.ok(csv.body.includes('"Stu"') && csv.body.includes('"6"'));
+
+    // Auto-submit after too many violations.
+    const s2 = (await call('POST', '/api/register', { name: 'Stu2', email: 's2@x.com', password: 'secret1' })).body.token;
+    const a2 = (await call('POST', `/api/exams/${exam.id}/start`, {}, s2)).body.attempt.id;
+    const ev2 = await call('POST', `/api/attempts/${a2}/events`, { events: [{ type: 'fullscreen_exit' }, { type: 'tab_hidden' }, { type: 'multiple_faces' }] }, s2);
+    assert.equal(ev2.body.status, 'submitted');
+    assert.equal((await call('PUT', `/api/attempts/${a2}/answers`, { answers: {} }, s2)).status, 409);
+
+    // Scheduled window.
+    const future = await call('POST', '/api/exams', { title: 'Later', durationMin: 5, startAt: new Date(Date.now() + 3600e3).toISOString(), questions: [{ type: 'text', text: 'x' }] }, t);
+    assert.equal((await call('POST', `/api/exams/${future.body.exam.id}/start`, {}, s)).status, 403);
+
+    console.log('All tests passed');
+  } finally {
+    server.close();
+    fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
+    process.exit(process.exitCode || 0);
+  }
+})().catch((e) => { console.error(e); process.exitCode = 1; process.exit(1); });

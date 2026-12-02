@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teacher Dashboard</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <h1>Teacher Dashboard</h1>
+  <div style="display:flex;gap:12px;align-items:center"><span id="who" class="muted"></span><button class="secondary shrink" onclick="Auth.logout()">Log out</button></div>
+</header>
+<main>
+  <!-- exam list -->
+  <section id="vList">
+    <div class="row" style="margin-bottom:16px"><h2 style="margin:0">My exams</h2><button class="shrink" id="newExam">+ New exam</button></div>
+    <div id="examList"></div>
+  </section>
+
+  <!-- editor -->
+  <section id="vEdit" class="hidden">
+    <div class="card">
+      <h2 id="editTitle">New exam</h2>
+      <label>Title</label><input id="fTitle">
+      <label>Instructions for students</label><textarea id="fInstr" placeholder="e.g. Calculators not allowed. Keep your face visible."></textarea>
+      <div class="row">
+        <div><label>Duration (minutes)</label><input id="fDur" type="number" min="1" value="30"></div>
+        <div><label>Opens at (optional)</label><input id="fStart" type="datetime-local"></div>
+        <div><label>Closes at (optional)</label><input id="fEnd" type="datetime-local"></div>
+      </div>
+      <div class="row">
+        <div><label>Auto-submit after N major violations (0 = never)</label><input id="fMaxV" type="number" min="0" value="5"></div>
+        <div><label>Webcam photo every (seconds)</label><input id="fSnap" type="number" min="10" max="300" value="30"></div>
+        <div><label class="check" style="margin-top:34px"><input id="fShuffle" type="checkbox" checked> Shuffle question order</label></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Questions</h3>
+      <div id="qList"></div>
+      <div class="row"><button class="secondary shrink" id="addMcq">+ Multiple choice</button><button class="secondary shrink" id="addText">+ Written answer</button></div>
+    </div>
+    <div class="row"><button class="shrink" id="saveExam">Save exam</button><button class="secondary shrink" id="cancelEdit">Cancel</button></div>
+    <div class="error" id="editErr"></div>
+  </section>
+
+  <!-- results -->
+  <section id="vResults" class="hidden">
+    <p><a href="#" class="back">← Back to exams</a></p>
+    <div class="card" id="resHead"></div>
+    <div class="card table-wrap" id="resTable"></div>
+  </section>
+
+  <!-- attempt detail -->
+  <section id="vAttempt" class="hidden">
+    <p><a href="#" id="backResults">← Back to results</a></p>
+    <div id="attemptBody"></div>
+  </section>
+</main>
+<script src="/common.js"></script>
+<script>
+const me = Auth.require('teacher');
+$('#who').textContent = me ? me.name : '';
+let editingId = null, currentExamId = null, eventInfo = {};
+
+function show(v) { for (const s of ['vList', 'vEdit', 'vResults', 'vAttempt']) $('#' + s).classList.toggle('hidden', s !== v); window.scrollTo(0, 0); }
+document.querySelectorAll('.back').forEach((a) => a.onclick = (e) => { e.preventDefault(); loadList(); });
+$('#backResults').onclick = (e) => { e.preventDefault(); openResults(currentExamId); };
+
+// ----- list -----
+async function loadList() {
+  show('vList');
+  const { exams } = await api('GET', '/api/exams');
+  if (!exams.length) { $('#examList').innerHTML = '<div class="card muted">No exams yet. Click “New exam” to create one.</div>'; return; }
+  $('#examList').innerHTML = exams.map((e) => `
+    <div class="card">
+      <div class="row">
+        <div>
+          <h3 style="margin:0">${esc(e.title)} ${e.published ? '<span class="badge ok">Open</span>' : '<span class="badge">Closed</span>'}</h3>
+          <div class="muted">${e.questions.length} questions · ${e.durationMin} min · ${e.attemptCount} attempt(s)
+            ${e.startAt ? ' · opens ' + fmtTime(e.startAt) : ''}${e.endAt ? ' · closes ' + fmtTime(e.endAt) : ''}</div>
+        </div>
+        <div class="shrink" style="text-align:right"><div class="muted">Access code for students</div><div class="code">${esc(e.accessCode)}</div></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="shrink" data-act="results" data-id="${e.id}">Results &amp; proctoring</button>
+        <button class="secondary shrink" data-act="edit" data-id="${e.id}" ${e.attemptCount ? 'disabled title="Already attempted"' : ''}>Edit</button>
+        <button class="secondary shrink" data-act="toggle" data-id="${e.id}" data-pub="${e.published ? 0 : 1}">${e.published ? 'Close exam' : 'Reopen exam'}</button>
+        <button class="danger shrink" data-act="del" data-id="${e.id}">Delete</button>
+      </div>
+    </div>`).join('');
+}
+$('#examList').onclick = async (ev) => {
+  const b = ev.target.closest('button[data-act]'); if (!b) return;
+  const { act, id } = b.dataset;
+  try {
+    if (act === 'results') openResults(id);
+    if (act === 'edit') { const { exam } = await api('GET', '/api/exams/' + id); openEditor(exam); }
+    if (act === 'toggle') { await api('POST', `/api/exams/${id}/publish`, { published: b.dataset.pub === '1' }); loadList(); }
+    if (act === 'del' && confirm('Delete this exam and ALL student attempts and photos? This cannot be undone.')) { await api('DELETE', '/api/exams/' + id); loadList(); }
+  } catch (e) { alert(e.message); }
+};
+
+// ----- editor -----
+let questions = [];
+$('#newExam').onclick = () => openEditor(null);
+$('#cancelEdit').onclick = loadList;
+$('#addMcq').onclick = () => { syncQuestions(); questions.push({ type: 'mcq', text: '', options: ['', '', '', ''], correct: 0, marks: 1 }); renderQuestions(); };
+$('#addText').onclick = () => { syncQuestions(); questions.push({ type: 'text', text: '', marks: 5 }); renderQuestions(); };
+
+function openEditor(exam) {
+  editingId = exam ? exam.id : null;
+  $('#editTitle').textContent = exam ? 'Edit exam' : 'New exam';
+  $('#fTitle').value = exam ? exam.title : '';
+  $('#fInstr').value = exam ? exam.instructions : '';
+  $('#fDur').value = exam ? exam.durationMin : 30;
+  $('#fStart').value = exam ? toLocalInput(exam.startAt) : '';
+  $('#fEnd').value = exam ? toLocalInput(exam.endAt) : '';
+  $('#fMaxV').value = exam ? exam.maxViolations : 5;
+  $('#fSnap').value = exam ? exam.snapshotSec : 30;
+  $('#fShuffle').checked = exam ? exam.shuffle : true;
+  questions = exam ? JSON.parse(JSON.stringify(exam.questions)) : [{ type: 'mcq', text: '', options: ['', '', '', ''], correct: 0, marks: 1 }];
+  $('#editErr').textContent = '';
+  renderQuestions();
+  show('vEdit');
+}
+
+function renderQuestions() {
+  $('#qList').innerHTML = questions.map((q, i) => `
+    <div class="q-edit" data-i="${i}">
+      <div class="row"><strong>Q${i + 1} · ${q.type === 'mcq' ? 'Multiple choice' : 'Written answer'}</strong>
+        <div class="shrink row"><label style="margin:0">Marks</label><input class="qMarks" type="number" min="1" value="${q.marks}" style="width:80px">
+        <button class="secondary shrink qDel" type="button">Remove</button></div></div>
+      <textarea class="qText" placeholder="Question text">${esc(q.text)}</textarea>
+      ${q.type === 'mcq' ? `<div class="muted" style="margin-top:8px">Select the correct option:</div>
+        ${q.options.map((o, j) => `<div class="opt"><input type="radio" name="c${i}" value="${j}" ${q.correct === j ? 'checked' : ''}><input type="text" class="qOpt" placeholder="Option ${j + 1}" value="${esc(o)}"></div>`).join('')}
+        <button class="secondary qAddOpt" type="button" style="padding:4px 10px;font-size:13px">+ option</button>` : ''}
+    </div>`).join('');
+}
+function syncQuestions() {
+  document.querySelectorAll('.q-edit').forEach((el) => {
+    const q = questions[+el.dataset.i];
+    q.text = $('.qText', el).value; q.marks = Number($('.qMarks', el).value) || 1;
+    if (q.type === 'mcq') {
+      q.options = [...el.querySelectorAll('.qOpt')].map((x) => x.value);
+      const c = el.querySelector('input[type=radio]:checked'); q.correct = c ? +c.value : 0;
+    }
+  });
+}
+$('#qList').onclick = (ev) => {
+  const el = ev.target.closest('.q-edit'); if (!el) return;
+  if (ev.target.classList.contains('qDel')) { syncQuestions(); questions.splice(+el.dataset.i, 1); renderQuestions(); }
+  if (ev.target.classList.contains('qAddOpt')) { syncQuestions(); questions[+el.dataset.i].options.push(''); renderQuestions(); }
+};
+$('#saveExam').onclick = async () => {
+  syncQuestions();
+  // Drop empty trailing options, keep the correct index aligned.
+  const qs = questions.map((q) => {
+    if (q.type !== 'mcq') return q;
+    const kept = q.options.map((o, j) => ({ o: o.trim(), j })).filter((x) => x.o);
+    return { ...q, options: kept.map((x) => x.o), correct: kept.findIndex((x) => x.j === q.correct) };
+  });
+  const body = {
+    title: $('#fTitle').value, instructions: $('#fInstr').value, durationMin: $('#fDur').value,
+    startAt: $('#fStart').value ? new Date($('#fStart').value).toISOString() : null,
+    endAt: $('#fEnd').value ? new Date($('#fEnd').value).toISOString() : null,
+    maxViolations: $('#fMaxV').value, snapshotSec: $('#fSnap').value, shuffle: $('#fShuffle').checked, questions: qs,
+  };
+  try {
+    if (editingId) await api('PUT', '/api/exams/' + editingId, body); else await api('POST', '/api/exams', body);
+    loadList();
+  } catch (e) { $('#editErr').textContent = e.message; }
+};
+
+// ----- results -----
+function riskBadge(a) {
+  const s = a.suspicion || 0;
+  if (s >= 15) return `<span class="badge danger">High (${s})</span>`;
+  if (s >= 5) return `<span class="badge warn">Medium (${s})</span>`;
+  return `<span class="badge ok">Low (${s})</span>`;
+}
+async function openResults(examId) {
+  currentExamId = examId;
+  const { exam, attempts } = await api('GET', `/api/exams/${examId}/attempts`);
+  const done = attempts.filter((a) => a.status === 'submitted');
+  $('#resHead').innerHTML = `<h2>${esc(exam.title)}</h2>
+    <div class="muted">Access code <span class="code" style="font-size:14px">${esc(exam.accessCode)}</span> ·
+    ${attempts.length} started · ${done.length} submitted · ${attempts.filter((a) => (a.suspicion || 0) >= 15).length} high-risk</div>
+    <p><a class="btn secondary" href="/api/exams/${exam.id}/export.csv?token=${encodeURIComponent(Auth.token)}">Download results (CSV)</a>
+    <button class="secondary" onclick="openResults('${exam.id}')">Refresh</button></p>`;
+  $('#resTable').innerHTML = attempts.length ? `<table>
+    <tr><th>Student</th><th>Status</th><th>Score</th><th>Risk</th><th>Major violations</th><th>Photos</th><th></th></tr>
+    ${attempts.map((a) => `<tr>
+      <td>${esc(a.student.name)}<div class="muted">${esc(a.student.rollNo || a.student.email)}</div></td>
+      <td>${a.status === 'submitted' ? `<span class="badge ok">Submitted</span><div class="muted">${esc(reasonText(a.submitReason))}</div>` : '<span class="badge warn">In progress</span>'}</td>
+      <td>${a.status === 'submitted' ? `${a.score} / ${a.total}${a.pendingGrading ? `<div class="muted">${a.pendingGrading} to grade</div>` : ''}` : '—'}</td>
+      <td>${riskBadge(a)}</td><td>${a.violations}</td><td>${a.snapshotCount}</td>
+      <td><button class="shrink" onclick="openAttempt('${a.id}')">Review</button></td></tr>`).join('')}
+    </table>` : '<p class="muted">No students have started yet. Share the access code with your class.</p>';
+  show('vResults');
+}
+function reasonText(r) { return { student: 'by student', time_up: 'time up', too_many_violations: 'auto: too many violations' }[r] || ''; }
+
+async function openAttempt(attemptId) {
+  const { attempt: a, exam, eventInfo: info } = await api('GET', '/api/attempts/' + attemptId);
+  eventInfo = info;
+  const flagList = Object.entries(a.flags || {}).map(([k, n]) => `<span class="badge ${info[k] && info[k].major ? 'danger' : 'warn'}">${esc(info[k] ? info[k].label : k)}: ${n}</span>`).join(' ') || '<span class="badge ok">No flags</span>';
+  const qHtml = exam.questions.map((q, i) => {
+    const ans = a.answers[q.id];
+    if (q.type === 'mcq') {
+      const right = ans === q.correct;
+      return `<div class="q-edit"><strong>Q${i + 1}</strong> (${q.marks} mark${q.marks === 1 ? "" : "s"}) ${ans === undefined ? '<span class="badge">Not answered</span>' : right ? '<span class="badge ok">Correct</span>' : '<span class="badge danger">Wrong</span>'}
+        <div class="qtext">${esc(q.text)}</div>
+        <div class="muted">Answer: ${ans === undefined ? '—' : esc(q.options[ans])} · Correct: ${esc(q.options[q.correct])}</div></div>`;
+    }
+    const given = a.manualMarks && a.manualMarks[q.id];
+    return `<div class="q-edit"><strong>Q${i + 1}</strong> (${q.marks} marks, written)
+      <div class="qtext">${esc(q.text)}</div>
+      <div class="card" style="margin:8px 0;padding:10px;white-space:pre-wrap">${ans ? esc(ans) : '<span class="muted">No answer</span>'}</div>
+      <label class="row" style="font-weight:400"><span class="shrink">Marks awarded (0–${q.marks})</span>
+      <input class="grade shrink" data-q="${q.id}" type="number" min="0" max="${q.marks}" step="0.5" value="${given ?? ''}" style="width:90px"></label></div>`;
+  }).join('');
+  const snaps = a.snapshots.map((s) => `<figure><img loading="lazy" src="/api/snapshots/${a.id}/${encodeURIComponent(s.file)}?token=${encodeURIComponent(Auth.token)}">
+    <figcaption>${new Date(s.at).toLocaleTimeString()} · ${esc(s.kind)}${s.faces !== null ? ` · faces: ${s.faces}` : ''}${s.note ? ' · ' + esc(s.note) : ''}</figcaption></figure>`).join('');
+  const events = a.events.map((e) => `<tr><td>${new Date(e.at).toLocaleTimeString()}</td><td>${esc(info[e.type] ? info[e.type].label : e.type)}</td><td class="muted">${esc(e.detail)}</td></tr>`).join('');
+  $('#attemptBody').innerHTML = `
+    <div class="card"><h2>${esc(a.student.name)} <span class="muted">${esc(a.student.rollNo || '')} ${esc(a.student.email)}</span></h2>
+      <div class="row"><div>Score: <strong>${a.status === 'submitted' ? `${a.score} / ${a.total}` : 'in progress'}</strong></div>
+      <div>Risk: ${riskBadge(a)}</div><div>Started ${fmtTime(a.startedAt)}</div><div>Submitted ${fmtTime(a.submittedAt)} ${esc(reasonText(a.submitReason))}</div></div>
+      <p>${flagList}</p>
+      <div class="muted">Browser: ${esc(a.env && a.env.userAgent)} ${a.env && a.env.screens ? ' · screens: ' + esc(a.env.screens) : ''}</div>
+      <p><button class="danger" id="resetBtn">Allow re-attempt (delete this attempt)</button></p></div>
+    <div class="card"><h3 style="margin-top:0">Webcam photos (${a.snapshots.length})</h3><div class="snaps">${snaps || '<span class="muted">None</span>'}</div></div>
+    <div class="card table-wrap"><h3 style="margin-top:0">Proctoring timeline (${a.events.length})</h3>${events ? `<table><tr><th>Time</th><th>Event</th><th>Detail</th></tr>${events}</table>` : '<span class="muted">No events</span>'}</div>
+    <div class="card"><h3 style="margin-top:0">Answers</h3>${qHtml}
+      ${exam.questions.some((q) => q.type === 'text') ? '<button id="saveGrades">Save marks</button> <span id="gradeMsg" class="muted"></span>' : ''}</div>`;
+  const sg = $('#saveGrades');
+  if (sg) sg.onclick = async () => {
+    const marks = {}; document.querySelectorAll('.grade').forEach((g) => { marks[g.dataset.q] = g.value; });
+    try { const r = await api('POST', `/api/attempts/${a.id}/grade`, { marks }); $('#gradeMsg').textContent = `Saved. Score now ${r.attempt.score} / ${r.attempt.total}`; }
+    catch (e) { $('#gradeMsg').textContent = e.message; }
+  };
+  $('#resetBtn').onclick = async () => {
+    if (!confirm('Delete this attempt (answers, photos, logs) so the student can take the exam again?')) return;
+    await api('POST', `/api/attempts/${a.id}/reset`); openResults(currentExamId);
+  };
+  show('vAttempt');
+}
+
+if (me) loadList();
+</script>
+</body>
+</html>

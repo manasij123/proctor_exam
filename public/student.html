@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Student Portal</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <h1>Student Portal</h1>
+  <div style="display:flex;gap:12px;align-items:center"><span id="who" class="muted"></span><button class="secondary shrink" onclick="Auth.logout()">Log out</button></div>
+</header>
+<main>
+  <section id="vJoin">
+    <div class="card">
+      <h2>Join an exam</h2>
+      <form id="joinForm" class="row">
+        <input id="code" placeholder="Enter access code from your teacher" style="text-transform:uppercase" required>
+        <button class="shrink" type="submit">Continue</button>
+      </form>
+      <div class="error" id="joinErr"></div>
+    </div>
+    <div class="card"><h3 style="margin-top:0">My exams</h3><div id="mine" class="muted">Loading…</div></div>
+  </section>
+
+  <section id="vCheck" class="hidden">
+    <div class="card">
+      <h2 id="exTitle"></h2>
+      <div class="muted" id="exMeta"></div>
+      <div id="exInstr" style="white-space:pre-wrap;margin-top:12px"></div>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">1. System check</h3>
+      <div class="row" style="align-items:flex-start">
+        <div>
+          <div class="check" id="ckBrowser">⏳ Browser</div>
+          <div class="check" id="ckCam">⏳ Webcam</div>
+          <div class="check" id="ckMic">⏳ Microphone</div>
+          <div class="check" id="ckFs">⏳ Fullscreen support</div>
+          <div class="check" id="ckScreen">⏳ Single monitor</div>
+          <div class="check" id="ckNet">⏳ Connection to server</div>
+          <p><button class="secondary" id="recheck">Run check again</button></p>
+        </div>
+        <div><video id="preview" class="cam" autoplay muted playsinline></video><div class="muted">Make sure your face is clearly visible and well lit.</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">2. Rules &amp; consent</h3>
+      <ul>
+        <li>Your <b>webcam photo</b> is taken at the start and at regular intervals, and stored for your teacher to review.</li>
+        <li>The exam runs in <b>fullscreen</b>. Leaving fullscreen, switching tabs or windows, copying/pasting and using more than one screen are <b>recorded</b>.</li>
+        <li>Your microphone level is monitored for loud talking (audio is <b>not</b> recorded).</li>
+        <li>Too many violations may <b>automatically submit</b> your exam.</li>
+        <li>The timer keeps running even if you close the page. Answers are saved automatically.</li>
+        <li>You get <b>one attempt</b>.</li>
+      </ul>
+      <label class="check" style="font-weight:400"><input type="checkbox" id="consent"> I understand and agree to be proctored by webcam and activity monitoring for this exam.</label>
+      <p><button id="startBtn" disabled>Start exam</button> <button class="secondary" id="backJoin">Back</button></p>
+      <div class="error" id="startErr"></div>
+    </div>
+  </section>
+</main>
+<script src="/common.js"></script>
+<script>
+const me = Auth.require('student');
+$('#who').textContent = me ? `${me.name}${me.rollNo ? ' · ' + me.rollNo : ''}` : '';
+let exam = null, stream = null;
+const ok = {};
+
+async function loadMine() {
+  const { attempts } = await api('GET', '/api/my-attempts');
+  $('#mine').innerHTML = attempts.length ? attempts.map((a) => `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--border)">
+    <div>${esc(a.exam ? a.exam.title : '(deleted exam)')}</div>
+    <div class="shrink">${a.status === 'submitted' ? '<span class="badge ok">Submitted</span>' : `<button onclick="resume('${a.exam.accessCode}')">Resume</button>`}</div></div>`).join('')
+    : 'You have not taken any exams yet.';
+}
+window.resume = (code) => { $('#code').value = code; join(); };
+
+async function join() {
+  $('#joinErr').textContent = '';
+  try {
+    const r = await api('POST', '/api/join', { accessCode: $('#code').value });
+    if (r.attempt && r.attempt.status === 'submitted') { $('#joinErr').textContent = 'You have already submitted this exam.'; return; }
+    exam = r.exam;
+    $('#exTitle').textContent = exam.title;
+    $('#exMeta').textContent = `${exam.questionCount} questions · ${exam.totalMarks} marks · ${exam.durationMin} minutes`
+      + (exam.startAt ? ` · opens ${fmtTime(exam.startAt)}` : '') + (exam.endAt ? ` · closes ${fmtTime(exam.endAt)}` : '')
+      + (r.attempt ? ' · already started — your timer is running' : '');
+    $('#exInstr').textContent = exam.instructions || '';
+    $('#vJoin').classList.add('hidden'); $('#vCheck').classList.remove('hidden');
+    runChecks();
+  } catch (e) { $('#joinErr').textContent = e.message; }
+}
+$('#joinForm').onsubmit = (e) => { e.preventDefault(); join(); };
+$('#backJoin').onclick = () => { stopStream(); $('#vCheck').classList.add('hidden'); $('#vJoin').classList.remove('hidden'); };
+
+function mark(id, pass, msg) { ok[id] = pass; $('#' + id).innerHTML = (pass ? '✅ ' : '❌ ') + esc(msg); updateStart(); }
+function stopStream() { if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; }
+
+async function runChecks() {
+  const ua = navigator.userAgent;
+  const mobile = /Android|iPhone|iPad|Mobile/i.test(ua);
+  mark('ckBrowser', !mobile && !!window.fetch, mobile ? 'Phones/tablets are not supported — use a laptop or desktop' : 'Browser supported');
+  mark('ckFs', !!document.documentElement.requestFullscreen, document.documentElement.requestFullscreen ? 'Fullscreen available' : 'Fullscreen not supported — use Chrome, Edge or Firefox');
+  if ('isExtended' in screen) mark('ckScreen', !screen.isExtended, screen.isExtended ? 'More than one monitor detected — disconnect extra screens' : 'Single monitor');
+  else mark('ckScreen', true, 'Monitor check not supported in this browser (OK)');
+  try { const t = Date.now(); await api('GET', '/api/me'); mark('ckNet', true, `Connected (${Date.now() - t} ms)`); } catch { mark('ckNet', false, 'Cannot reach server'); }
+  stopStream();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    mark('ckCam', false, 'Camera API unavailable — the site must be opened over HTTPS'); mark('ckMic', false, 'Microphone API unavailable'); return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true });
+    $('#preview').srcObject = stream;
+    mark('ckCam', stream.getVideoTracks().length > 0, 'Webcam working');
+    mark('ckMic', stream.getAudioTracks().length > 0, 'Microphone working');
+  } catch (e) {
+    mark('ckCam', false, 'Webcam blocked or missing — allow camera access in the address bar and click “Run check again”');
+    mark('ckMic', false, 'Microphone blocked or missing');
+  }
+}
+$('#recheck').onclick = runChecks;
+$('#consent').onchange = updateStart;
+function updateStart() {
+  const all = ['ckBrowser', 'ckCam', 'ckMic', 'ckFs', 'ckScreen', 'ckNet'].every((k) => ok[k]);
+  $('#startBtn').disabled = !(all && $('#consent').checked);
+}
+$('#startBtn').onclick = () => {
+  // Fullscreen does not survive navigation; the exam page asks for it on its own click.
+  stopStream();
+  sessionStorage.setItem('consent', '1');
+  location.href = '/exam.html?id=' + encodeURIComponent(exam.id);
+};
+
+if (me) loadMine();
+</script>
+</body>
+</html>
