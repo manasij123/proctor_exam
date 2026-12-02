@@ -1,0 +1,15 @@
+# One-click deploy on Render (https://render.com): New → Blueprint → pick this repo.
+services:
+  - type: web
+    name: proctor-exam
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      # A random teacher registration code is generated; see it under the service's "Environment" tab.
+      - key: TEACHER_CODE
+        generateValue: true

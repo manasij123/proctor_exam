@@ -66,3 +66,12 @@ public/student.html Join exam, system check, consent
 public/exam.html + exam.js  Proctored exam (fullscreen, webcam, monitoring, timer)
 test/e2e.js        API end-to-end test
 ```
+
+## Deploy free on Render
+
+1. Sign in at https://render.com with GitHub.
+2. **New → Blueprint**, choose this repository and branch. `render.yaml` sets everything up.
+3. When it finishes, open the `https://…onrender.com` link. HTTPS is included, so the webcam works.
+4. Find the teacher registration code under the service's **Environment** tab (`TEACHER_CODE`).
+
+On the free plan the service sleeps after 15 minutes idle (first visit takes ~1 minute) and stored data is **lost on each restart or redeploy**. Fine for testing; for a real exam add a persistent disk (paid) and set `DATA_DIR` to its mount path.
