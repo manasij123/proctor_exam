@@ -35,6 +35,23 @@
       </div>
     </div>
     <div class="card">
+      <h3 style="margin-top:0">Import questions from text</h3>
+      <p class="muted" style="margin-top:0">Paste your questions, or upload a .txt file. Number each question, start options with a), b), c)… and add a line like <b>Answer: b</b>. A question without options becomes a written question. Marks: write <b>[2 marks]</b> after the question.</p>
+      <textarea id="impText" style="min-height:160px;font-family:ui-monospace,monospace;font-size:13px" placeholder="1. What is the SI unit of force?
+a) Joule
+b) Newton
+c) Watt
+Answer: b
+
+2. State Newton's first law. [5 marks]"></textarea>
+      <div class="row" style="margin-top:8px">
+        <label class="btn secondary shrink" style="margin:0">Upload .txt file<input id="impFile" type="file" accept=".txt,text/plain" class="hidden"></label>
+        <button class="secondary shrink" id="impSample" type="button">Show example</button>
+        <button class="shrink" id="impAdd" type="button">Add these questions</button>
+      </div>
+      <div id="impMsg" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
       <h3 style="margin-top:0">Questions</h3>
       <div id="qList"></div>
       <div class="row"><button class="secondary shrink" id="addMcq">+ Multiple choice</button><button class="secondary shrink" id="addText">+ Written answer</button></div>
@@ -57,6 +74,7 @@
   </section>
 </main>
 <script src="/common.js"></script>
+<script src="/importer.js"></script>
 <script>
 const me = Auth.require('teacher');
 $('#who').textContent = me ? me.name : '';
@@ -107,6 +125,29 @@ $('#cancelEdit').onclick = loadList;
 $('#addMcq').onclick = () => { syncQuestions(); questions.push({ type: 'mcq', text: '', options: ['', '', '', ''], correct: 0, marks: 1 }); renderQuestions(); };
 $('#addText').onclick = () => { syncQuestions(); questions.push({ type: 'text', text: '', marks: 5 }); renderQuestions(); };
 
+// ----- import from text -----
+$('#impSample').onclick = () => { $('#impText').value = QuestionImporter.SAMPLE; };
+$('#impFile').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  if (f.size > 1024 * 1024) { $('#impMsg').innerHTML = '<span class="error">File is too large (max 1 MB).</span>'; return; }
+  $('#impText').value = await f.text();
+  e.target.value = '';
+  $('#impMsg').innerHTML = `<span class="muted">Loaded ${esc(f.name)}. Check it, then click “Add these questions”.</span>`;
+};
+$('#impAdd').onclick = () => {
+  const { questions: found, errors } = QuestionImporter.parseQuestions($('#impText').value);
+  if (!found.length && !errors.length) { $('#impMsg').innerHTML = '<span class="error">Nothing to import. Paste some questions first.</span>'; return; }
+  syncQuestions();
+  // Drop untouched empty questions (like the blank one a new exam starts with).
+  questions = questions.filter((q) => q.text.trim());
+  questions.push(...found);
+  renderQuestions();
+  const mcq = found.filter((q) => q.type === 'mcq').length;
+  $('#impMsg').innerHTML = (found.length ? `<div class="badge ok">Added ${found.length} question${found.length === 1 ? '' : 's'} (${mcq} multiple choice, ${found.length - mcq} written)</div>` : '')
+    + (errors.length ? `<div class="error"><b>${errors.length} skipped — fix and add again:</b><ul style="margin:4px 0">${errors.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '');
+  if (found.length && !errors.length) $('#impText').value = '';
+};
+
 function openEditor(exam) {
   editingId = exam ? exam.id : null;
   $('#editTitle').textContent = exam ? 'Edit exam' : 'New exam';
@@ -119,7 +160,7 @@ function openEditor(exam) {
   $('#fSnap').value = exam ? exam.snapshotSec : 30;
   $('#fShuffle').checked = exam ? exam.shuffle : true;
   questions = exam ? JSON.parse(JSON.stringify(exam.questions)) : [{ type: 'mcq', text: '', options: ['', '', '', ''], correct: 0, marks: 1 }];
-  $('#editErr').textContent = '';
+  $('#editErr').textContent = ''; $('#impText').value = ''; $('#impMsg').innerHTML = '';
   renderQuestions();
   show('vEdit');
 }

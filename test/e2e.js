@@ -90,6 +90,17 @@ const PIXEL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////
     const future = await call('POST', '/api/exams', { title: 'Later', durationMin: 5, startAt: new Date(Date.now() + 3600e3).toISOString(), questions: [{ type: 'text', text: 'x' }] }, t);
     assert.equal((await call('POST', `/api/exams/${future.body.exam.id}/start`, {}, s)).status, 403);
 
+    // Text import parser.
+    const { parseQuestions, SAMPLE } = require('../public/importer.js');
+    const imp = parseQuestions(SAMPLE);
+    assert.deepEqual(imp.errors, []);
+    assert.deepEqual(imp.questions.map((q) => [q.type, q.correct, q.marks]), [['mcq', 1, 1], ['mcq', 2, 2], ['text', undefined, 5]]);
+    const bad = parseQuestions('Q1: Capital?\n(a) Mumbai\n(b) New Delhi\nAns: New Delhi\n2. Pick one\na) x\nb) y');
+    assert.equal(bad.questions[0].correct, 1);
+    assert.equal(bad.errors.length, 1, 'question without an answer is reported');
+    // Imported questions are accepted by the server.
+    assert.equal((await call('POST', '/api/exams', { title: 'Imported', durationMin: 5, questions: imp.questions }, t)).status, 200);
+
     console.log('All tests passed');
   } finally {
     server.close();

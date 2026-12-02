@@ -69,3 +69,5 @@ video.cam { width: 100%; border-radius: 8px; background: #000; transform: scaleX
 .overlay .card { max-width: 480px; }
 .no-select { user-select: none; -webkit-user-select: none; }
 .no-select textarea { user-select: text; -webkit-user-select: text; }
+.q-edit > .row { justify-content: space-between; }
+.q-edit > .row > *, .q-edit .row.shrink > * { flex: 0 1 auto; }

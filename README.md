@@ -75,3 +75,23 @@ test/e2e.js        API end-to-end test
 4. Find the teacher registration code under the service's **Environment** tab (`TEACHER_CODE`).
 
 On the free plan the service sleeps after 15 minutes idle (first visit takes ~1 minute) and stored data is **lost on each restart or redeploy**. Fine for testing; for a real exam add a persistent disk (paid) and set `DATA_DIR` to its mount path.
+
+## Importing questions from text
+
+In the exam editor, paste questions into **Import questions from text** (or upload a `.txt` file) and click **Add these questions**:
+
+```
+1. What is the SI unit of force?
+a) Joule
+b) Newton
+c) Watt
+Answer: b
+
+2. Which quantity is a vector? [2 marks]
+A. Speed
+B. Velocity *
+
+3. State Newton's first law. [5 marks]
+```
+
+Number each question; options start with `a)`, `(a)` or `A.`; mark the right option with `Answer: b` (or the option text) or a `*` at its end; `[2 marks]` sets marks. A question without options becomes a written question. Questions with problems are listed with their line number and skipped. From Word or PDF, copy the text and paste it in.
