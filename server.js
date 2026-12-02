@@ -29,6 +29,7 @@ const EVENTS = {
   multi_monitor: { weight: 5, major: true, label: 'Multiple monitors detected' },
   camera_off: { weight: 5, major: true, label: 'Camera stopped' },
   noise: { weight: 1, major: false, label: 'Loud noise / talking' },
+  tab_return: { weight: 0, major: false, label: 'Returned to exam tab' },
   reconnect: { weight: 0, major: false, label: 'Resumed exam (reload/reconnect)' },
 };
 
@@ -219,6 +220,7 @@ function attemptSummary(a) {
     score: a.score, total: a.total, pendingGrading: a.pendingGrading,
     suspicion: a.suspicion, violations: a.violations, snapshotCount: a.snapshots.length,
     flags: a.flagCounts,
+    tabSwitches: (a.flagCounts && a.flagCounts.tab_hidden) || 0, awaySec: a.awaySec || 0,
   };
 }
 
@@ -332,9 +334,9 @@ app.get('/api/exams/:id/export.csv', auth('teacher'), (req, res, next) => {
   try {
     const exam = ownExam(req, req.params.id);
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = [['Name', 'Email', 'Roll No', 'Status', 'Score', 'Total', 'Pending grading', 'Suspicion score', 'Major violations', 'Started', 'Submitted', 'Submit reason']];
+    const rows = [['Name', 'Email', 'Roll No', 'Status', 'Score', 'Total', 'Pending grading', 'Suspicion score', 'Major violations', 'Tab switches', 'Seconds away', 'Started', 'Submitted', 'Submit reason']];
     for (const a of db.attempts.filter((x) => x.examId === exam.id).map(attemptSummary)) {
-      rows.push([a.student.name, a.student.email, a.student.rollNo, a.status, a.score, a.total, a.pendingGrading, a.suspicion, a.violations,
+      rows.push([a.student.name, a.student.email, a.student.rollNo, a.status, a.score, a.total, a.pendingGrading, a.suspicion, a.violations, a.tabSwitches, a.awaySec,
         new Date(a.startedAt).toISOString(), a.submittedAt ? new Date(a.submittedAt).toISOString() : '', a.submitReason || '']);
     }
     res.setHeader('Content-Type', 'text/csv');
@@ -436,7 +438,14 @@ function addEvents(a, exam, events) {
   for (const ev of events.slice(0, 50)) {
     const info = EVENTS[ev && ev.type];
     if (!info) continue;
-    a.events.push({ type: ev.type, detail: String(ev.detail || '').slice(0, 200), at: now() });
+    const rec = { type: ev.type, detail: String(ev.detail || '').slice(0, 200), at: now() };
+    if (ev.type === 'tab_return') {
+      const secs = Math.max(0, Math.min(86400, Math.round(Number(ev.awaySec) || 0)));
+      rec.awaySec = secs;
+      rec.detail = `Away for ${secs >= 60 ? `${Math.floor(secs / 60)} min ${secs % 60} s` : `${secs} s`}`;
+      a.awaySec = (a.awaySec || 0) + secs;
+    }
+    a.events.push(rec);
     a.suspicion += info.weight;
     a.flagCounts[ev.type] = (a.flagCounts[ev.type] || 0) + 1;
     if (info.major) a.violations++;

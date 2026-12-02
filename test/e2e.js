@@ -52,6 +52,7 @@ const PIXEL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////
     assert.equal((await call('PUT', `/api/attempts/${aid}/answers`, { answers: { [qs['2+2?']]: 1, [qs['Sky?']]: 1, [qs['Explain gravity']]: 'Mass attracts mass.' } }, s)).status, 200);
     const ev = await call('POST', `/api/attempts/${aid}/events`, { events: [{ type: 'tab_hidden' }, { type: 'copy' }, { type: 'bogus' }] }, s);
     assert.deepEqual([ev.body.violations, ev.body.status], [1, 'in_progress']);
+    await call('POST', `/api/attempts/${aid}/events`, { events: [{ type: 'tab_return', awaySec: 75 }] }, s);
     assert.equal((await call('POST', `/api/attempts/${aid}/snapshot`, { image: PIXEL, kind: 'start' }, s)).status, 200);
     assert.equal((await call('POST', `/api/attempts/${aid}/snapshot`, { image: 'data:text/html;base64,AAAA' }, s)).status, 400);
 
@@ -64,6 +65,7 @@ const PIXEL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////
     const res = await call('GET', `/api/exams/${exam.id}/attempts`, null, t);
     const a = res.body.attempts[0];
     assert.deepEqual([a.score, a.total, a.pendingGrading, a.suspicion, a.violations], [2, 10, 1, 5, 1]);
+    assert.deepEqual([a.tabSwitches, a.awaySec], [1, 75]);
 
     const g = await call('POST', `/api/attempts/${aid}/grade`, { marks: { [qs['Explain gravity']]: 4 } }, t);
     assert.deepEqual([g.body.attempt.score, g.body.attempt.pendingGrading], [6, 0]);

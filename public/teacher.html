@@ -188,15 +188,20 @@ async function openResults(examId) {
     <p><a class="btn secondary" href="/api/exams/${exam.id}/export.csv?token=${encodeURIComponent(Auth.token)}">Download results (CSV)</a>
     <button class="secondary" onclick="openResults('${exam.id}')">Refresh</button></p>`;
   $('#resTable').innerHTML = attempts.length ? `<table>
-    <tr><th>Student</th><th>Status</th><th>Score</th><th>Risk</th><th>Major violations</th><th>Photos</th><th></th></tr>
+    <tr><th>Student</th><th>Status</th><th>Score</th><th>Risk</th><th>Tab switches</th><th>Major violations</th><th>Photos</th><th></th></tr>
     ${attempts.map((a) => `<tr>
       <td>${esc(a.student.name)}<div class="muted">${esc(a.student.rollNo || a.student.email)}</div></td>
       <td>${a.status === 'submitted' ? `<span class="badge ok">Submitted</span><div class="muted">${esc(reasonText(a.submitReason))}</div>` : '<span class="badge warn">In progress</span>'}</td>
       <td>${a.status === 'submitted' ? `${a.score} / ${a.total}${a.pendingGrading ? `<div class="muted">${a.pendingGrading} to grade</div>` : ''}` : '—'}</td>
-      <td>${riskBadge(a)}</td><td>${a.violations}</td><td>${a.snapshotCount}</td>
+      <td>${riskBadge(a)}</td><td>${tabCell(a)}</td><td>${a.violations}</td><td>${a.snapshotCount}</td>
       <td><button class="shrink" onclick="openAttempt('${a.id}')">Review</button></td></tr>`).join('')}
     </table>` : '<p class="muted">No students have started yet. Share the access code with your class.</p>';
   show('vResults');
+}
+function fmtDur(s) { return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`; }
+function tabCell(a) {
+  const cls = a.tabSwitches >= 3 ? 'danger' : a.tabSwitches ? 'warn' : 'ok';
+  return `<span class="badge ${cls}">${a.tabSwitches}×</span>${a.awaySec ? `<div class="muted">away ${fmtDur(a.awaySec)}</div>` : ''}`;
 }
 function reasonText(r) { return { student: 'by student', time_up: 'time up', too_many_violations: 'auto: too many violations' }[r] || ''; }
 
@@ -225,7 +230,7 @@ async function openAttempt(attemptId) {
   $('#attemptBody').innerHTML = `
     <div class="card"><h2>${esc(a.student.name)} <span class="muted">${esc(a.student.rollNo || '')} ${esc(a.student.email)}</span></h2>
       <div class="row"><div>Score: <strong>${a.status === 'submitted' ? `${a.score} / ${a.total}` : 'in progress'}</strong></div>
-      <div>Risk: ${riskBadge(a)}</div><div>Started ${fmtTime(a.startedAt)}</div><div>Submitted ${fmtTime(a.submittedAt)} ${esc(reasonText(a.submitReason))}</div></div>
+      <div>Risk: ${riskBadge(a)}</div><div>Tab switches: <strong>${a.tabSwitches}</strong>${a.awaySec ? ` (away ${fmtDur(a.awaySec)})` : ''}</div><div>Started ${fmtTime(a.startedAt)}</div><div>Submitted ${fmtTime(a.submittedAt)} ${esc(reasonText(a.submitReason))}</div></div>
       <p>${flagList}</p>
       <div class="muted">Browser: ${esc(a.env && a.env.userAgent)} ${a.env && a.env.screens ? ' · screens: ' + esc(a.env.screens) : ''}</div>
       <p><button class="danger" id="resetBtn">Allow re-attempt (delete this attempt)</button></p></div>

@@ -170,9 +170,21 @@
   };
 
   function startProctoring() {
+    let hiddenAt = 0, tabSwitches = 0, awayTotal = 0;
+    const fmtDur = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { report('tab_hidden', 'Page hidden'); snapshot('event', 'tab switch'); }
-      else warn('You left the exam tab.');
+      if (document.hidden) {
+        if (finished) return;
+        hiddenAt = Date.now(); tabSwitches++;
+        report('tab_hidden', 'Left the exam tab'); snapshot('event', 'tab switch');
+        flushEvents();
+        return;
+      }
+      if (!hiddenAt || finished) return;
+      const secs = Math.round((Date.now() - hiddenAt) / 1000); hiddenAt = 0; awayTotal += secs;
+      pendingEvents.push({ type: 'tab_return', awaySec: secs });
+      $('#tabState').textContent = `Tab switches: ${tabSwitches} · away ${fmtDur(awayTotal)}`;
+      warn(`You left the exam tab for ${fmtDur(secs)}.`);
     });
     window.addEventListener('blur', () => setTimeout(() => { if (!document.hidden) report('window_blur', 'Focus left the exam window', 3000); }, 300));
     document.addEventListener('fullscreenchange', () => {
