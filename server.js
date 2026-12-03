@@ -29,6 +29,13 @@ const EVENTS = {
   multi_monitor: { weight: 5, major: true, label: 'Multiple monitors detected' },
   camera_off: { weight: 5, major: true, label: 'Camera stopped' },
   noise: { weight: 1, major: false, label: 'Loud noise / talking' },
+  screen_share_stopped: { weight: 5, major: true, label: 'Stopped screen sharing' },
+  virtual_camera: { weight: 4, major: false, label: 'Virtual / software camera in use' },
+  vm_suspected: { weight: 3, major: false, label: 'Possible virtual machine' },
+  page_resized: { weight: 2, major: false, label: 'Exam page narrowed (side panel or dev tools?)' },
+  page_injection: { weight: 3, major: false, label: 'Unknown content added to exam page (extension?)' },
+  hidden_timing: { weight: 3, major: false, label: 'Exam page not visible (timing check)' },
+  monitoring_gap: { weight: 3, major: false, label: 'Monitoring gap (no photo received)' },
   tab_return: { weight: 0, major: false, label: 'Returned to exam tab' },
   reconnect: { weight: 0, major: false, label: 'Resumed exam (reload/reconnect)' },
 };
@@ -67,7 +74,7 @@ function checkPassword(pw, user) {
 
 // ---------- app ----------
 const app = express();
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '3mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 class HttpError extends Error {
@@ -149,6 +156,13 @@ function deadlineOf(attempt, exam) {
   return d;
 }
 
+function parseTabLimit(v) {
+  if (v === undefined || v === null || v === '') return 1;
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(-1, Math.min(20, n));
+}
+
 function validateExam(body) {
   const title = String(body.title || '').trim();
   if (!title) throw new HttpError(400, 'Title is required.');
@@ -181,6 +195,9 @@ function validateExam(body) {
     maxViolations: Math.max(0, Number(body.maxViolations) || 0),
     shuffle: body.shuffle !== false,
     snapshotSec: Math.min(300, Math.max(10, Number(body.snapshotSec) || 30)),
+    requireScreen: body.requireScreen !== false,
+    // Tab switches allowed before auto-submit: 0 = none (first switch submits), -1 = unlimited (record only).
+    tabSwitchLimit: parseTabLimit(body.tabSwitchLimit),
     questions,
   };
 }
@@ -230,9 +247,26 @@ setInterval(() => {
   for (const a of db.attempts) {
     if (a.status !== 'in_progress') continue;
     const exam = db.exams.find((e) => e.id === a.examId);
-    if (exam && t > deadlineOf(a, exam) + SUBMIT_GRACE_MS) finalize(a, 'time_up');
+    if (!exam) continue;
+    if (t > deadlineOf(a, exam) + SUBMIT_GRACE_MS) { finalize(a, 'time_up'); continue; }
+    checkMonitoringGap(a, exam, t);
   }
 }, 15 * 1000).unref();
+
+// Flag once per gap when photos stop arriving (camera/screen turned off, page code tampered with, or connection lost).
+function checkMonitoringGap(a, exam, t) {
+  const limit = (exam.snapshotSec * 3 + 30) * 1000;
+  const sources = exam.requireScreen ? ['camera', 'screen'] : ['camera'];
+  for (const src of sources) {
+    const last = (a.lastShotAt && a.lastShotAt[src]) || a.startedAt;
+    a.gapFlagged = a.gapFlagged || {};
+    if (t - last > limit && a.gapFlagged[src] !== last) {
+      a.gapFlagged[src] = last;
+      addEvents(a, exam, [{ type: 'monitoring_gap', detail: `No ${src === 'screen' ? 'screen capture' : 'webcam photo'} for ${Math.round((t - last) / 1000)} s` }]);
+      save();
+    }
+  }
+}
 
 // ---------- teacher routes ----------
 const genCode = () => {
@@ -351,7 +385,8 @@ function studentExamView(exam) {
     id: exam.id, title: exam.title, instructions: exam.instructions, durationMin: exam.durationMin,
     startAt: exam.startAt, endAt: exam.endAt, questionCount: exam.questions.length,
     totalMarks: exam.questions.reduce((s, q) => s + q.marks, 0), maxViolations: exam.maxViolations,
-    snapshotSec: exam.snapshotSec,
+    snapshotSec: exam.snapshotSec, requireScreen: !!exam.requireScreen,
+    tabSwitchLimit: typeof exam.tabSwitchLimit === 'number' ? exam.tabSwitchLimit : -1,
   };
 }
 
@@ -399,7 +434,7 @@ app.post('/api/exams/:id/start', auth('student'), wrap((req) => {
   save();
   const byId = Object.fromEntries(exam.questions.map((q) => [q.id, q]));
   return {
-    attempt: { id: a.id, answers: a.answers, deadline: deadlineOf(a, exam), serverNow: t, violations: a.violations },
+    attempt: { id: a.id, answers: a.answers, deadline: deadlineOf(a, exam), serverNow: t, violations: a.violations, tabSwitches: a.flagCounts.tab_hidden || 0 },
     exam: studentExamView(exam),
     // Correct answers are never sent to the browser.
     questions: a.order.map((qid) => byId[qid]).filter(Boolean).map((q) => ({ id: q.id, type: q.type, text: q.text, options: q.options, marks: q.marks })),
@@ -450,7 +485,9 @@ function addEvents(a, exam, events) {
     a.flagCounts[ev.type] = (a.flagCounts[ev.type] || 0) + 1;
     if (info.major) a.violations++;
   }
-  if (exam.maxViolations > 0 && a.violations >= exam.maxViolations) finalize(a, 'too_many_violations');
+  const tabs = a.flagCounts.tab_hidden || 0;
+  if (typeof exam.tabSwitchLimit === 'number' && exam.tabSwitchLimit >= 0 && tabs > exam.tabSwitchLimit) finalize(a, 'too_many_tab_switches');
+  else if (exam.maxViolations > 0 && a.violations >= exam.maxViolations) finalize(a, 'too_many_violations');
 }
 
 app.post('/api/attempts/:id/events', auth('student'), wrap((req) => {
@@ -458,7 +495,10 @@ app.post('/api/attempts/:id/events', auth('student'), wrap((req) => {
   addEvents(a, exam, Array.isArray(req.body && req.body.events) ? req.body.events : []);
   a.lastSeenAt = now();
   save();
-  return { violations: a.violations, maxViolations: exam.maxViolations, status: a.status };
+  return {
+    violations: a.violations, maxViolations: exam.maxViolations, status: a.status, submitReason: a.submitReason,
+    tabSwitches: a.flagCounts.tab_hidden || 0, tabSwitchLimit: studentExamView(exam).tabSwitchLimit,
+  };
 }));
 
 app.post('/api/attempts/:id/snapshot', auth('student'), wrap((req) => {
@@ -467,14 +507,17 @@ app.post('/api/attempts/:id/snapshot', auth('student'), wrap((req) => {
   const m = img.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/);
   if (!m) throw new HttpError(400, 'Invalid image.');
   const buf = Buffer.from(m[1], 'base64');
-  if (buf.length > 1024 * 1024) throw new HttpError(413, 'Image too large.');
-  if (a.snapshots.length >= 2000) return { ok: true };
+  const source = req.body.source === 'screen' ? 'screen' : 'camera';
+  if (buf.length > (source === 'screen' ? 1.5 : 1) * 1024 * 1024) throw new HttpError(413, 'Image too large.');
+  a.lastShotAt = a.lastShotAt || {};
+  a.lastShotAt[source] = now();
+  if (a.snapshots.length >= 4000) { save(); return { ok: true }; }
   const dir = path.join(SNAP_DIR, a.id);
   fs.mkdirSync(dir, { recursive: true });
   const file = `${now()}-${crypto.randomBytes(3).toString('hex')}.jpg`;
   fs.writeFileSync(path.join(dir, file), buf);
   const kind = ['start', 'periodic', 'event'].includes(req.body.kind) ? req.body.kind : 'periodic';
-  a.snapshots.push({ file, at: now(), kind, faces: typeof req.body.faces === 'number' ? req.body.faces : null, note: String(req.body.note || '').slice(0, 100) });
+  a.snapshots.push({ file, at: now(), kind, source, faces: typeof req.body.faces === 'number' ? req.body.faces : null, note: String(req.body.note || '').slice(0, 100) });
   save();
   return { ok: true };
 }));
@@ -501,4 +544,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app, EVENTS };
+module.exports = { app, EVENTS, checkMonitoringGap };

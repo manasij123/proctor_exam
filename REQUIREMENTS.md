@@ -43,7 +43,9 @@ later (⬜).
 | Face presence / multiple faces | 🟡 | Browser `FaceDetector` API where available; otherwise teacher reviews snapshots |
 | Suspicion score per attempt | ✅ | Weighted sum of events, shown to the teacher |
 | Auto-submit after too many violations | ✅ | Configurable limit per exam |
-| Screen recording | ⬜ | Needs `getDisplayMedia` + storage/bandwidth |
+| Entire-screen sharing (required) | ✅ | Window/tab shares rejected; screen captures at intervals and after every tab switch; exam locked if sharing stops |
+| Tab switching off | ✅ | Exam covered on switch; auto-submit after the teacher's limit (0–3 warnings); time away recorded |
+| Extension / tampering signals | 🟡 | Page injection, side panel, hidden-page timing, virtual camera, VM, monitoring gaps |
 | AI gaze / phone detection | ⬜ | Needs an ML model (e.g. TensorFlow.js, MediaPipe) |
 | Lockdown browser | ⬜ | Browser-only apps cannot block other apps; needs Safe Exam Browser or a desktop app |
 | Live human proctor | ⬜ | Needs WebRTC streaming |

@@ -6,16 +6,31 @@
 <link rel="stylesheet" href="/app.css">
 </head>
 <body class="no-select">
-<div id="gate" class="overlay">
+<div id="gate" class="overlay solid">
   <div class="card">
-    <h2 id="gateTitle">Ready to begin</h2>
-    <p id="gateMsg">The exam opens in fullscreen with your webcam on. The timer starts when you click below.</p>
-    <button id="gateBtn">Enter fullscreen &amp; start</button>
+    <h2>Before you start</h2>
+    <p class="muted">Complete each step. The timer starts only after step 3.</p>
+    <ol class="steps">
+      <li id="stCam"><div><b>1. Turn on camera &amp; microphone</b><div class="muted" id="stCamMsg">Your face must stay visible.</div></div><button id="btnCam" type="button">Turn on</button></li>
+      <li id="stScreen"><div><b>2. Share your entire screen</b><div class="muted" id="stScreenMsg">In the window that opens, choose <b>Entire screen</b>, not a window or tab.</div></div><button id="btnScreen" type="button" disabled>Share screen</button></li>
+      <li id="stStart"><div><b>3. Enter fullscreen &amp; start</b><div class="muted">Do not switch tabs or windows after this.</div></div><button id="btnStart" type="button" disabled>Start exam</button></li>
+    </ol>
+    <video id="screenVideo" autoplay muted playsinline class="hidden"></video>
     <div class="error" id="gateErr"></div>
   </div>
 </div>
 
-<div id="warn" class="overlay hidden">
+<div id="block" class="overlay solid hidden">
+  <div class="card">
+    <h2 style="color:var(--danger)" id="blockTitle">Exam paused</h2>
+    <p id="blockMsg"></p>
+    <p class="muted">The timer keeps running. This has been recorded and your teacher will see it.</p>
+    <button id="blockBtn" type="button">Fix it</button>
+    <div class="error" id="blockErr"></div>
+  </div>
+</div>
+
+<div id="warn" class="overlay solid hidden">
   <div class="card">
     <h2 style="color:var(--danger)">Warning</h2>
     <p id="warnMsg"></p>
@@ -55,6 +70,7 @@
       <div class="muted" id="camState" style="margin-top:6px">Camera on · being proctored</div>
       <div class="muted" id="violState"></div>
       <div class="muted" id="tabState">Tab switches: 0</div>
+      <div class="muted" id="screenState"></div>
     </div>
     <div class="card"><div class="muted" style="margin-bottom:6px">Questions</div><div class="qnav" id="qnav"></div></div>
   </aside>

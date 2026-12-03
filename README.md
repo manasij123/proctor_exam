@@ -5,6 +5,8 @@ Online assessment software with browser-based proctoring, for teachers who run e
 - **Teachers** create exams (multiple-choice + written answers), share an access code, and review each student's score, webcam photos, and a timeline of suspicious activity with a risk score.
 - **Students** pass a system check (webcam, mic, fullscreen, single monitor), agree to proctoring, and take a timed exam in fullscreen.
 
+How each control is built, its limits and the school-lab setup: **[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)**.
+
 See **[REQUIREMENTS.md](REQUIREMENTS.md)** for the full list of requirements (functional, proctoring, hardware, legal/privacy, hosting) and what is done vs. planned.
 
 ## Features

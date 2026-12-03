@@ -38,6 +38,7 @@
           <div class="check" id="ckMic">⏳ Microphone</div>
           <div class="check" id="ckFs">⏳ Fullscreen support</div>
           <div class="check" id="ckScreen">⏳ Single monitor</div>
+          <div class="check" id="ckShare">⏳ Screen sharing</div>
           <div class="check" id="ckNet">⏳ Connection to server</div>
           <p><button class="secondary" id="recheck">Run check again</button></p>
         </div>
@@ -48,6 +49,8 @@
       <h3 style="margin-top:0">2. Rules &amp; consent</h3>
       <ul>
         <li>Your <b>webcam photo</b> is taken at the start and at regular intervals, and stored for your teacher to review.</li>
+        <li id="ruleScreen">You must <b>share your entire screen</b>. Pictures of your screen are taken at regular intervals and whenever you leave the exam. If you stop sharing, the exam is hidden until you share again.</li>
+        <li id="ruleTabs"></li>
         <li>The exam runs in <b>fullscreen</b>. Leaving fullscreen, switching tabs or windows, copying/pasting and using more than one screen are <b>recorded</b>.</li>
         <li>Your microphone level is monitored for loud talking (audio is <b>not</b> recorded).</li>
         <li>Too many violations may <b>automatically submit</b> your exam.</li>
@@ -88,6 +91,11 @@ async function join() {
       + (r.attempt ? ' · already started — your timer is running' : '');
     $('#exInstr').textContent = exam.instructions || '';
     $('#vJoin').classList.add('hidden'); $('#vCheck').classList.remove('hidden');
+    $('#ruleScreen').classList.toggle('hidden', !exam.requireScreen);
+    const lim = exam.tabSwitchLimit;
+    $('#ruleTabs').innerHTML = lim === 0 ? '<b>Tab switching is not allowed.</b> Leaving the exam tab or window even once submits your exam.'
+      : lim > 0 ? `<b>Do not switch tabs or windows.</b> The exam is hidden when you leave it, and after ${lim} switch${lim === 1 ? '' : 'es'} the next one submits your exam.`
+      : 'Switching tabs or windows hides the exam and is recorded.';
     runChecks();
   } catch (e) { $('#joinErr').textContent = e.message; }
 }
@@ -102,6 +110,9 @@ async function runChecks() {
   const mobile = /Android|iPhone|iPad|Mobile/i.test(ua);
   mark('ckBrowser', !mobile && !!window.fetch, mobile ? 'Phones/tablets are not supported — use a laptop or desktop' : 'Browser supported');
   mark('ckFs', !!document.documentElement.requestFullscreen, document.documentElement.requestFullscreen ? 'Fullscreen available' : 'Fullscreen not supported — use Chrome, Edge or Firefox');
+  const canShare = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+  if (exam.requireScreen) mark('ckShare', canShare, canShare ? 'Screen sharing available' : 'Screen sharing not supported — use Chrome or Edge on a computer');
+  else mark('ckShare', true, 'Screen sharing not required for this exam');
   if ('isExtended' in screen) mark('ckScreen', !screen.isExtended, screen.isExtended ? 'More than one monitor detected — disconnect extra screens' : 'Single monitor');
   else mark('ckScreen', true, 'Monitor check not supported in this browser (OK)');
   try { const t = Date.now(); await api('GET', '/api/me'); mark('ckNet', true, `Connected (${Date.now() - t} ms)`); } catch { mark('ckNet', false, 'Cannot reach server'); }
@@ -122,13 +133,14 @@ async function runChecks() {
 $('#recheck').onclick = runChecks;
 $('#consent').onchange = updateStart;
 function updateStart() {
-  const all = ['ckBrowser', 'ckCam', 'ckMic', 'ckFs', 'ckScreen', 'ckNet'].every((k) => ok[k]);
+  const all = ['ckBrowser', 'ckCam', 'ckMic', 'ckFs', 'ckScreen', 'ckShare', 'ckNet'].every((k) => ok[k]);
   $('#startBtn').disabled = !(all && $('#consent').checked);
 }
 $('#startBtn').onclick = () => {
   // Fullscreen does not survive navigation; the exam page asks for it on its own click.
   stopStream();
   sessionStorage.setItem('consent', '1');
+  sessionStorage.setItem('examInfo-' + exam.id, JSON.stringify({ requireScreen: exam.requireScreen, tabSwitchLimit: exam.tabSwitchLimit }));
   location.href = '/exam.html?id=' + encodeURIComponent(exam.id);
 };
 

@@ -1,41 +1,111 @@
-// Proctored exam client: fullscreen, webcam snapshots, activity monitoring, autosave, timer.
+// Proctored exam client: camera + entire-screen sharing, fullscreen, tab-switch lock,
+// activity monitoring, autosave and timer.
 (function () {
   const me = Auth.require('student');
   if (!me) return;
   const examId = new URLSearchParams(location.search).get('id');
   if (!examId || sessionStorage.getItem('consent') !== '1') { location.href = '/student.html'; return; }
 
-  let attempt, exam, questions, current = 0, stream = null, finished = false, started = false;
+  // Settings the student page saved when joining; the start call returns the authoritative copy.
+  let info = {};
+  try { info = JSON.parse(sessionStorage.getItem('examInfo-' + examId) || '{}'); } catch {}
+  const requireScreen = info.requireScreen !== false;
+
+  let attempt, exam, questions, current = 0, finished = false, started = false;
+  let camStream = null, screenStream = null;
   let clockOffset = 0; // serverNow - clientNow
   const answers = {};
   let dirty = new Set(), pendingEvents = [], lastEventAt = {};
+  const startFlags = []; // findings from setup, reported once the attempt exists
   let faceDetector = null;
   const LS_KEY = 'answers-' + examId;
+  const VIRTUAL_CAM = /virtual|obs|manycam|xsplit|snap camera|droidcam|epoccam|ivcam|camo|mmhmm|vcam|splitcam|youcam/i;
+  const VM_GPU = /vmware|virtualbox|vbox|parallels|qemu|virgl|hyper-v|microsoft basic render|llvmpipe|swiftshader/i;
+  const fmtDur = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
 
-  // ---------- start ----------
-  $('#gateBtn').onclick = async () => {
-    $('#gateErr').textContent = '';
+  // ---------- setup steps ----------
+  if (!requireScreen) { $('#stScreen').classList.add('hidden'); }
+  const stepDone = (id, msg) => { $('#' + id).classList.add('done'); if (msg) $('#' + id + 'Msg').textContent = msg; };
+  function refreshSteps() {
+    const camOk = camLive();
+    const screenOk = !requireScreen || screenLive();
+    $('#btnScreen').disabled = !camOk;
+    $('#btnStart').disabled = !(camOk && screenOk);
+  }
+  const camLive = () => !!camStream && camStream.getVideoTracks().some((t) => t.readyState === 'live');
+  const screenLive = () => !!screenStream && screenStream.getVideoTracks().some((t) => t.readyState === 'live');
+
+  async function getCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Camera is not available. Open the exam over HTTPS in Chrome or Edge.');
+    let s;
+    try { s = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true }); }
+    catch { throw new Error('Camera and microphone access are required. Allow them in the address bar and try again.'); }
+    const label = (s.getVideoTracks()[0] && s.getVideoTracks()[0].label) || '';
+    if (VIRTUAL_CAM.test(label)) { if (started) report('virtual_camera', label.slice(0, 80)); else startFlags.push({ type: 'virtual_camera', detail: label.slice(0, 80) }); }
+    camStream = s;
+    $('#cam').srcObject = s;
+    s.getVideoTracks().forEach((t) => t.addEventListener('ended', () => onLost('camera')));
+    return label;
+  }
+
+  async function getScreen() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error('Screen sharing is not supported in this browser. Use Chrome or Edge on a computer.');
+    let s;
     try {
-      await document.documentElement.requestFullscreen();
-    } catch { $('#gateErr').textContent = 'Fullscreen is required. Please allow it and try again.'; return; }
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true });
-    } catch {
-      $('#gateErr').textContent = 'Camera and microphone access are required. Allow them in the address bar and try again.';
-      return;
+      s = await navigator.mediaDevices.getDisplayMedia({
+        video: { displaySurface: 'monitor', frameRate: 5 }, audio: false,
+        selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'include',
+      });
+    } catch { throw new Error('Screen sharing was cancelled. Click “Share screen” and choose Entire screen.'); }
+    const track = s.getVideoTracks()[0];
+    const surface = track && track.getSettings ? track.getSettings().displaySurface : undefined;
+    if (surface && surface !== 'monitor') {
+      s.getTracks().forEach((t) => t.stop());
+      throw new Error(`You shared a ${surface === 'browser' ? 'tab' : 'window'}. Click “Share screen” again and choose “Entire screen”.`);
     }
-    $('#cam').srcObject = stream;
+    if (screenStream) screenStream.getTracks().forEach((t) => t.stop());
+    screenStream = s;
+    $('#screenVideo').srcObject = s;
+    track.addEventListener('ended', () => onLost('screen'));
+    $('#screenState').textContent = requireScreen ? 'Screen shared · being recorded' : '';
+    return surface;
+  }
+
+  $('#btnCam').onclick = async () => {
+    $('#gateErr').textContent = '';
+    try { const label = await getCamera(); stepDone('stCam', label ? `Using ${label}` : 'Camera on'); } catch (e) { $('#gateErr').textContent = e.message; }
+    refreshSteps();
+  };
+  $('#btnScreen').onclick = async () => {
+    $('#gateErr').textContent = '';
+    try { const surf = await getScreen(); stepDone('stScreen', surf ? 'Entire screen shared' : 'Screen shared (browser could not confirm it is the entire screen)'); }
+    catch (e) { $('#gateErr').textContent = e.message; }
+    refreshSteps();
+  };
+
+  $('#btnStart').onclick = async () => {
+    $('#gateErr').textContent = '';
+    if (!camLive() || (requireScreen && !screenLive())) { refreshSteps(); $('#gateErr').textContent = 'Camera or screen sharing stopped. Turn it on again.'; return; }
+    try { await document.documentElement.requestFullscreen(); }
+    catch { $('#gateErr').textContent = 'Fullscreen is required. Please allow it and try again.'; return; }
+    const gpu = gpuName();
+    if (gpu && VM_GPU.test(gpu)) startFlags.push({ type: 'vm_suspected', detail: gpu.slice(0, 120) });
     try {
-      const env = { screens: 'isExtended' in screen ? (screen.isExtended ? 'multiple' : 'single') : 'unknown', screen: `${screen.width}x${screen.height}` };
+      const env = {
+        screens: 'isExtended' in screen ? (screen.isExtended ? 'multiple' : 'single') : 'unknown',
+        screen: `${screen.width}x${screen.height}`, gpu: gpu.slice(0, 120),
+        camera: ((camStream.getVideoTracks()[0] || {}).label || '').slice(0, 80),
+        screenShare: screenStream ? ((screenStream.getVideoTracks()[0].getSettings() || {}).displaySurface || 'unknown') : 'off',
+      };
       const r = await api('POST', `/api/exams/${examId}/start`, { env });
       attempt = r.attempt; exam = r.exam; questions = r.questions;
       clockOffset = r.attempt.serverNow - Date.now();
     } catch (e) {
-      stopMedia();
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       $('#gateErr').textContent = e.message;
       return;
     }
+    if (exam.requireScreen && !screenLive()) { location.reload(); return; } // settings changed since joining
     Object.assign(answers, attempt.answers);
     // Restore anything typed but not yet saved before a reload.
     try { const local = JSON.parse(localStorage.getItem(LS_KEY) || '{}'); for (const k in local) if (!(k in attempt.answers)) { answers[k] = local[k]; dirty.add(k); } } catch {}
@@ -43,11 +113,51 @@
     $('#gate').classList.add('hidden');
     $('#examUI').classList.remove('hidden');
     $('#title').textContent = exam.title;
-    renderNav(); renderQuestion();
+    renderNav(); renderQuestion(); updateTabState(attempt.tabSwitches || 0);
+    for (const f of startFlags) report(f.type, f.detail);
     startProctoring();
     tick(); setInterval(tick, 1000);
     setInterval(flushAnswers, 5000);
     setInterval(flushEvents, 3000);
+  };
+
+  function gpuName() {
+    try {
+      const gl = document.createElement('canvas').getContext('webgl');
+      const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+      return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : '';
+    } catch { return ''; }
+  }
+
+  // ---------- lost camera / screen: lock the exam until restored ----------
+  let blocked = null;
+  function onLost(kind) {
+    if (finished) return;
+    if (!started) { $('#' + (kind === 'camera' ? 'stCam' : 'stScreen')).classList.remove('done'); refreshSteps(); return; }
+    if (kind === 'screen' && !exam.requireScreen) return;
+    report(kind === 'camera' ? 'camera_off' : 'screen_share_stopped');
+    flushEvents();
+    blocked = kind;
+    $('#blockTitle').textContent = kind === 'camera' ? 'Camera turned off' : 'Screen sharing stopped';
+    $('#blockMsg').textContent = kind === 'camera'
+      ? 'Your exam is hidden until your camera is back on.'
+      : 'Your exam is hidden until you share your entire screen again.';
+    $('#blockBtn').textContent = kind === 'camera' ? 'Turn camera on' : 'Share entire screen';
+    $('#blockErr').textContent = '';
+    $('#block').classList.remove('hidden');
+    if (kind === 'camera') $('#camState').textContent = '⚠ Camera stopped';
+    else $('#screenState').textContent = '⚠ Screen sharing stopped';
+  }
+  $('#blockBtn').onclick = async () => {
+    $('#blockErr').textContent = '';
+    try {
+      if (blocked === 'camera') { await getCamera(); $('#camState').textContent = 'Camera on · being proctored'; }
+      else await getScreen();
+      blocked = null;
+      $('#block').classList.add('hidden');
+      try { if (!document.fullscreenElement) await document.documentElement.requestFullscreen(); } catch {}
+      snapshot('event', 'restored');
+    } catch (e) { $('#blockErr').textContent = e.message; }
   };
 
   // ---------- questions ----------
@@ -129,12 +239,12 @@
     stopMedia();
     try { localStorage.removeItem(LS_KEY); } catch {}
     sessionStorage.removeItem('consent');
-    $('#warn').classList.add('hidden');
+    $('#warn').classList.add('hidden'); $('#block').classList.add('hidden');
     if (msg) $('#doneMsg').textContent = msg;
     $('#done').classList.remove('hidden');
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   }
-  function stopMedia() { if (stream) stream.getTracks().forEach((t) => t.stop()); }
+  function stopMedia() { for (const s of [camStream, screenStream]) if (s) s.getTracks().forEach((t) => t.stop()); }
 
   window.addEventListener('beforeunload', (e) => { if (started && !finished) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -146,6 +256,10 @@
     lastEventAt[type] = t;
     pendingEvents.push({ type, detail });
   }
+  const REASON_MSG = {
+    too_many_tab_switches: 'Your exam was submitted automatically because you switched tabs or windows more than allowed.',
+    too_many_violations: 'Your exam was submitted automatically because of too many proctoring violations.',
+  };
   async function flushEvents() {
     if (finished || !pendingEvents.length) return;
     const events = pendingEvents; pendingEvents = [];
@@ -153,15 +267,33 @@
       const r = await api('POST', `/api/attempts/${attempt.id}/events`, { events });
       attempt.violations = r.violations;
       $('#violState').textContent = r.maxViolations ? `Warnings: ${r.violations} / ${r.maxViolations}` : `Warnings: ${r.violations}`;
-      if (r.status === 'submitted') finish('Your exam was submitted automatically because of too many proctoring violations.');
+      updateTabState(r.tabSwitches);
+      if (r.status === 'submitted') finish(REASON_MSG[r.submitReason] || 'Your exam was submitted automatically.');
     } catch (e) {
       if (e.status === 409) finish(e.message); else pendingEvents = events.concat(pendingEvents);
     }
   }
+
+  let tabSwitches = 0, awayTotal = 0;
+  function tabLimitText(n) {
+    const lim = exam.tabSwitchLimit;
+    if (lim < 0) return `Tab switches: ${n}`;
+    if (lim === 0) return 'Tab switching is not allowed. Leaving this tab submits your exam.';
+    const left = lim - n;
+    return left > 0 ? `Tab switches: ${n} of ${lim} allowed` : `Tab switches: ${n} of ${lim}. The next switch submits your exam.`;
+  }
+  function updateTabState(n) {
+    if (typeof n === 'number') tabSwitches = Math.max(tabSwitches, n);
+    $('#tabState').textContent = tabLimitText(tabSwitches) + (awayTotal ? ` · away ${fmtDur(awayTotal)}` : '');
+  }
+
   function warn(msg) {
     if (finished) return;
     $('#warnMsg').textContent = msg + ' This has been recorded and your teacher will see it.';
-    $('#warnCount').textContent = exam.maxViolations ? `Your exam is submitted automatically after ${exam.maxViolations} serious violations.` : '';
+    const parts = [];
+    if (exam.tabSwitchLimit >= 0) parts.push(tabLimitText(tabSwitches));
+    if (exam.maxViolations) parts.push(`Your exam is submitted automatically after ${exam.maxViolations} serious violations.`);
+    $('#warnCount').textContent = parts.join(' ');
     $('#warn').classList.remove('hidden');
   }
   $('#warnBtn').onclick = async () => {
@@ -170,34 +302,46 @@
   };
 
   function startProctoring() {
-    let hiddenAt = 0, tabSwitches = 0, awayTotal = 0;
-    const fmtDur = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
+    // Tab switching: cover the exam immediately, capture the screen to see where the student went,
+    // and send the event at once so the server can auto-submit even if the student never comes back.
+    let hiddenAt = 0;
     document.addEventListener('visibilitychange', () => {
+      lastVisChange = performance.now();
+      if (finished) return;
       if (document.hidden) {
-        if (finished) return;
-        hiddenAt = Date.now(); tabSwitches++;
-        report('tab_hidden', 'Left the exam tab'); snapshot('event', 'tab switch');
-        flushEvents();
+        hiddenAt = Date.now();
+        $('#warnMsg').textContent = 'You left the exam tab.';
+        $('#warn').classList.remove('hidden');
+        report('tab_hidden', 'Left the exam tab');
+        // Save answers before the event, because this switch may auto-submit the exam.
+        flushAnswers().finally(flushEvents);
+        snapshot('event', 'tab switch');
+        setTimeout(() => screenShot('event', 'after tab switch'), 1500);
         return;
       }
-      if (!hiddenAt || finished) return;
+      if (!hiddenAt) return;
       const secs = Math.round((Date.now() - hiddenAt) / 1000); hiddenAt = 0; awayTotal += secs;
       pendingEvents.push({ type: 'tab_return', awaySec: secs });
-      $('#tabState').textContent = `Tab switches: ${tabSwitches} · away ${fmtDur(awayTotal)}`;
+      flushEvents();
+      updateTabState();
       warn(`You left the exam tab for ${fmtDur(secs)}.`);
     });
-    window.addEventListener('blur', () => setTimeout(() => { if (!document.hidden) report('window_blur', 'Focus left the exam window', 3000); }, 300));
+    window.addEventListener('blur', () => setTimeout(() => {
+      if (document.hidden || finished) return;
+      report('window_blur', 'Focus left the exam window', 3000);
+      screenShot('event', 'focus left window');
+    }, 300));
     document.addEventListener('fullscreenchange', () => {
-      if (!document.fullscreenElement && !finished) { report('fullscreen_exit'); warn('You exited fullscreen.'); }
+      if (!document.fullscreenElement && !finished && !blocked) { report('fullscreen_exit'); warn('You exited fullscreen.'); }
     });
     for (const t of ['copy', 'cut', 'paste']) document.addEventListener(t, (e) => { e.preventDefault(); report(t, '', 2000); });
     document.addEventListener('contextmenu', (e) => { e.preventDefault(); report('right_click', '', 2000); });
     document.addEventListener('keydown', (e) => {
       const k = e.key.toLowerCase();
       const mod = e.ctrlKey || e.metaKey;
-      const blocked = (mod && ['c', 'v', 'x', 'p', 's', 'u', 'a', 'f'].includes(k)) || k === 'f12' || k === 'printscreen'
+      const blockedKey = (mod && ['c', 'v', 'x', 'p', 's', 'u', 'a', 'f'].includes(k)) || k === 'f12' || k === 'printscreen'
         || (mod && e.shiftKey && ['i', 'j', 'c'].includes(k));
-      if (blocked) { e.preventDefault(); report('blocked_key', `${mod ? 'Ctrl+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`, 1000); }
+      if (blockedKey) { e.preventDefault(); report('blocked_key', `${mod ? 'Ctrl+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`, 1000); }
     });
     window.addEventListener('keyup', (e) => { if (e.key === 'PrintScreen') { report('blocked_key', 'PrintScreen'); try { navigator.clipboard.writeText(''); } catch {} } });
 
@@ -208,17 +352,63 @@
       if (screen.addEventListener) screen.addEventListener('change', chk);
     }
 
-    // Camera stopped / unplugged.
-    stream.getVideoTracks().forEach((t) => t.addEventListener('ended', () => { report('camera_off'); $('#camState').textContent = '⚠ Camera stopped'; warn('Your camera stopped. Reload the page to reconnect it.'); }));
+    // A side panel (often used by AI extensions) or docked dev tools makes the fullscreen page narrower.
+    window.addEventListener('resize', () => {
+      if (document.fullscreenElement && window.innerWidth < screen.width - 60) {
+        report('page_resized', `Page width ${window.innerWidth}px of ${screen.width}px`, 15000);
+        screenShot('event', 'page narrowed');
+      }
+    });
 
-    // Face detection where the browser supports it (Chrome with experimental features). Otherwise teacher reviews photos.
+    watchPageInjection();
+    watchFrameTiming();
+
+    // Face detection where the browser supports it. Otherwise the teacher reviews photos.
     if ('FaceDetector' in window) { try { faceDetector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 5 }); } catch {} }
 
-    setTimeout(() => snapshot('start', 'exam start'), 1500);
-    setInterval(() => snapshot('periodic'), exam.snapshotSec * 1000);
+    setTimeout(() => { snapshot('start', 'exam start'); screenShot('start', 'exam start'); }, 1500);
+    setInterval(() => { snapshot('periodic'); screenShot('periodic'); }, exam.snapshotSec * 1000);
     if (faceDetector) setInterval(checkFaces, 5000);
 
     startNoiseMonitor();
+  }
+
+  // Extensions add their own elements (answer popups, side widgets, frames) to the page.
+  // Everything the exam page itself shows lives in these known containers.
+  function watchPageInjection() {
+    const OWN = new Set(['gate', 'block', 'warn', 'done', 'examUI', 'canvas']);
+    const describe = (el) => `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${typeof el.className === 'string' && el.className ? '.' + el.className.split(/\s+/)[0] : ''}`.slice(0, 80);
+    const foreignTop = (el) => el.nodeType === 1 && !OWN.has(el.id) && el.tagName !== 'SCRIPT' && el.tagName !== 'NOSCRIPT';
+    const flag = (el) => report('page_injection', describe(el), 10000);
+    // Anything already injected before the exam started.
+    [...document.body.children].filter(foreignTop).forEach(flag);
+    [...document.head.children].filter((el) => el.tagName === 'STYLE' || (el.tagName === 'SCRIPT') || (el.tagName === 'LINK' && !/\/app\.css$/.test(el.getAttribute('href') || ''))).forEach(flag);
+    document.querySelectorAll('iframe').forEach(flag);
+    new MutationObserver((muts) => {
+      for (const m of muts) for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        const parent = m.target;
+        if (n.tagName === 'IFRAME' || (n.shadowRoot && !OWN.has(n.id))) flag(n);
+        else if ((parent === document.body || parent === document.documentElement) && foreignTop(n)) flag(n);
+        else if (parent === document.head && n.tagName !== 'TITLE') flag(n);
+      }
+    }).observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  // Browsers stop drawing hidden pages. If drawing stopped for several seconds without a
+  // visibility event, something hid the page from the exam (for example an extension that fakes tab visibility).
+  let lastVisChange = performance.now();
+  function watchFrameTiming() {
+    let last = performance.now();
+    const loop = (t) => {
+      const gap = t - last;
+      if (gap > 3000 && !document.hidden && t - lastVisChange > gap && !finished) {
+        report('hidden_timing', `Page was not drawn for ${Math.round(gap / 1000)} s without a tab-switch event`, 10000);
+      }
+      last = t;
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
   }
 
   async function countFaces() {
@@ -230,29 +420,53 @@
     const n = await countFaces();
     if (n === null) return;
     if (n === 0) { if (++noFaceStreak >= 2) { report('no_face', '', 30000); $('#camState').textContent = '⚠ Face not visible'; } }
-    else { noFaceStreak = 0; $('#camState').textContent = 'Camera on · being proctored'; }
+    else { noFaceStreak = 0; if (!blocked) $('#camState').textContent = 'Camera on · being proctored'; }
     if (n > 1) { report('multiple_faces', `${n} faces`, 30000); snapshot('event', 'multiple faces'); }
+  }
+
+  async function upload(body) {
+    try { await api('POST', `/api/attempts/${attempt.id}/snapshot`, body); }
+    catch (e) { if (e.status === 409) finish(e.message); }
   }
 
   let lastEventSnap = 0;
   async function snapshot(kind, note = '') {
-    if (finished || !stream) return;
+    if (finished || !camLive()) return;
     if (kind === 'event') { if (Date.now() - lastEventSnap < 10000) return; lastEventSnap = Date.now(); }
     const v = $('#cam');
     if (!v.videoWidth) return;
     const c = $('#canvas'), ctx = c.getContext('2d');
     ctx.drawImage(v, 0, 0, c.width, c.height);
     const faces = await countFaces();
-    try {
-      await api('POST', `/api/attempts/${attempt.id}/snapshot`, { image: c.toDataURL('image/jpeg', 0.6), kind, faces, note });
-    } catch (e) { if (e.status === 409) finish(e.message); }
+    await upload({ image: c.toDataURL('image/jpeg', 0.6), kind, faces, note, source: 'camera' });
+  }
+
+  // Screen captures come from the shared-screen track, so they also work while the exam tab is hidden.
+  let lastEventScreen = 0;
+  async function screenShot(kind, note = '') {
+    if (finished || !screenLive()) return;
+    if (kind === 'event') { if (Date.now() - lastEventScreen < 5000) return; lastEventScreen = Date.now(); }
+    const track = screenStream.getVideoTracks()[0];
+    let src = null;
+    try { if ('ImageCapture' in window) src = await new window.ImageCapture(track).grabFrame(); } catch {}
+    const v = $('#screenVideo');
+    if (!src && v.videoWidth) src = v;
+    if (!src) return;
+    const w = src.width || src.videoWidth, h = src.height || src.videoHeight;
+    if (!w || !h) return;
+    const scale = Math.min(1, 1280 / w);
+    const c = document.createElement('canvas');
+    c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    if (src.close) src.close();
+    await upload({ image: c.toDataURL('image/jpeg', 0.5), kind, note, source: 'screen' });
   }
 
   function startNoiseMonitor() {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       const ac = new AC();
-      const src = ac.createMediaStreamSource(stream);
+      const src = ac.createMediaStreamSource(camStream);
       const an = ac.createAnalyser(); an.fftSize = 1024; src.connect(an);
       const buf = new Float32Array(an.fftSize);
       let loud = 0;

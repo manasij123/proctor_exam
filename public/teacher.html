@@ -33,6 +33,17 @@
         <div><label>Webcam photo every (seconds)</label><input id="fSnap" type="number" min="10" max="300" value="30"></div>
         <div><label class="check" style="margin-top:34px"><input id="fShuffle" type="checkbox" checked> Shuffle question order</label></div>
       </div>
+      <div class="row">
+        <div><label>Tab switching</label>
+          <select id="fTabs">
+            <option value="0">Not allowed — first switch submits the exam</option>
+            <option value="1" selected>1 warning, then the next switch submits</option>
+            <option value="2">2 warnings, then submit</option>
+            <option value="3">3 warnings, then submit</option>
+            <option value="-1">Allowed — only record it</option>
+          </select></div>
+        <div><label class="check" style="margin-top:34px"><input id="fScreen" type="checkbox" checked> Require entire-screen sharing</label></div>
+      </div>
     </div>
     <div class="card">
       <h3 style="margin-top:0">Import questions from text</h3>
@@ -159,6 +170,8 @@ function openEditor(exam) {
   $('#fMaxV').value = exam ? exam.maxViolations : 5;
   $('#fSnap').value = exam ? exam.snapshotSec : 30;
   $('#fShuffle').checked = exam ? exam.shuffle : true;
+  $('#fScreen').checked = exam ? exam.requireScreen !== false : true;
+  $('#fTabs').value = String(exam && typeof exam.tabSwitchLimit === 'number' ? exam.tabSwitchLimit : 1);
   questions = exam ? JSON.parse(JSON.stringify(exam.questions)) : [{ type: 'mcq', text: '', options: ['', '', '', ''], correct: 0, marks: 1 }];
   $('#editErr').textContent = ''; $('#impText').value = ''; $('#impMsg').innerHTML = '';
   renderQuestions();
@@ -204,7 +217,7 @@ $('#saveExam').onclick = async () => {
     title: $('#fTitle').value, instructions: $('#fInstr').value, durationMin: $('#fDur').value,
     startAt: $('#fStart').value ? new Date($('#fStart').value).toISOString() : null,
     endAt: $('#fEnd').value ? new Date($('#fEnd').value).toISOString() : null,
-    maxViolations: $('#fMaxV').value, snapshotSec: $('#fSnap').value, shuffle: $('#fShuffle').checked, questions: qs,
+    maxViolations: $('#fMaxV').value, snapshotSec: $('#fSnap').value, shuffle: $('#fShuffle').checked, requireScreen: $('#fScreen').checked, tabSwitchLimit: Number($('#fTabs').value), questions: qs,
   };
   try {
     if (editingId) await api('PUT', '/api/exams/' + editingId, body); else await api('POST', '/api/exams', body);
@@ -244,7 +257,7 @@ function tabCell(a) {
   const cls = a.tabSwitches >= 3 ? 'danger' : a.tabSwitches ? 'warn' : 'ok';
   return `<span class="badge ${cls}">${a.tabSwitches}×</span>${a.awaySec ? `<div class="muted">away ${fmtDur(a.awaySec)}</div>` : ''}`;
 }
-function reasonText(r) { return { student: 'by student', time_up: 'time up', too_many_violations: 'auto: too many violations' }[r] || ''; }
+function reasonText(r) { return { student: 'by student', time_up: 'time up', too_many_violations: 'auto: too many violations', too_many_tab_switches: 'auto: too many tab switches' }[r] || ''; }
 
 async function openAttempt(attemptId) {
   const { attempt: a, exam, eventInfo: info } = await api('GET', '/api/attempts/' + attemptId);
@@ -265,8 +278,10 @@ async function openAttempt(attemptId) {
       <label class="row" style="font-weight:400"><span class="shrink">Marks awarded (0–${q.marks})</span>
       <input class="grade shrink" data-q="${q.id}" type="number" min="0" max="${q.marks}" step="0.5" value="${given ?? ''}" style="width:90px"></label></div>`;
   }).join('');
-  const snaps = a.snapshots.map((s) => `<figure><img loading="lazy" src="/api/snapshots/${a.id}/${encodeURIComponent(s.file)}?token=${encodeURIComponent(Auth.token)}">
+  const gallery = (list) => list.map((s) => `<figure><img loading="lazy" src="/api/snapshots/${a.id}/${encodeURIComponent(s.file)}?token=${encodeURIComponent(Auth.token)}">
     <figcaption>${new Date(s.at).toLocaleTimeString()} · ${esc(s.kind)}${s.faces !== null ? ` · faces: ${s.faces}` : ''}${s.note ? ' · ' + esc(s.note) : ''}</figcaption></figure>`).join('');
+  const camShots = a.snapshots.filter((s) => s.source !== 'screen');
+  const screenShots = a.snapshots.filter((s) => s.source === 'screen');
   const events = a.events.map((e) => `<tr><td>${new Date(e.at).toLocaleTimeString()}</td><td>${esc(info[e.type] ? info[e.type].label : e.type)}</td><td class="muted">${esc(e.detail)}</td></tr>`).join('');
   $('#attemptBody').innerHTML = `
     <div class="card"><h2>${esc(a.student.name)} <span class="muted">${esc(a.student.rollNo || '')} ${esc(a.student.email)}</span></h2>
@@ -275,7 +290,10 @@ async function openAttempt(attemptId) {
       <p>${flagList}</p>
       <div class="muted">Browser: ${esc(a.env && a.env.userAgent)} ${a.env && a.env.screens ? ' · screens: ' + esc(a.env.screens) : ''}</div>
       <p><button class="danger" id="resetBtn">Allow re-attempt (delete this attempt)</button></p></div>
-    <div class="card"><h3 style="margin-top:0">Webcam photos (${a.snapshots.length})</h3><div class="snaps">${snaps || '<span class="muted">None</span>'}</div></div>
+    <div class="card"><h3 style="margin-top:0">Screen captures (${screenShots.length})</h3>
+      <p class="muted" style="margin-top:0">Taken at intervals and right after the student left the exam, so you can see what they switched to.</p>
+      <div class="snaps" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">${gallery(screenShots) || '<span class="muted">None</span>'}</div></div>
+    <div class="card"><h3 style="margin-top:0">Webcam photos (${camShots.length})</h3><div class="snaps">${gallery(camShots) || '<span class="muted">None</span>'}</div></div>
     <div class="card table-wrap"><h3 style="margin-top:0">Proctoring timeline (${a.events.length})</h3>${events ? `<table><tr><th>Time</th><th>Event</th><th>Detail</th></tr>${events}</table>` : '<span class="muted">No events</span>'}</div>
     <div class="card"><h3 style="margin-top:0">Answers</h3>${qHtml}
       ${exam.questions.some((q) => q.type === 'text') ? '<button id="saveGrades">Save marks</button> <span id="gradeMsg" class="muted"></span>' : ''}</div>`;

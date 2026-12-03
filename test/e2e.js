@@ -7,7 +7,7 @@ const path = require('path');
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'proctor-test-'));
 process.env.TEACHER_CODE = 'test-code';
-const { app } = require('../server');
+const { app, checkMonitoringGap } = require('../server');
 
 const PIXEL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 
@@ -85,6 +85,33 @@ const PIXEL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////
     const ev2 = await call('POST', `/api/attempts/${a2}/events`, { events: [{ type: 'fullscreen_exit' }, { type: 'tab_hidden' }, { type: 'multiple_faces' }] }, s2);
     assert.equal(ev2.body.status, 'submitted');
     assert.equal((await call('PUT', `/api/attempts/${a2}/answers`, { answers: {} }, s2)).status, 409);
+
+    // Tab switching not allowed: the first switch submits the exam.
+    const strict = (await call('POST', '/api/exams', { title: 'Strict', durationMin: 5, tabSwitchLimit: 0, questions: [{ type: 'text', text: 'x' }] }, t)).body.exam;
+    assert.deepEqual([strict.tabSwitchLimit, strict.requireScreen], [0, true]);
+    const s3 = (await call('POST', '/api/register', { name: 'Stu3', email: 's3@x.com', password: 'secret1' })).body.token;
+    const st3 = (await call('POST', `/api/exams/${strict.id}/start`, {}, s3)).body;
+    assert.deepEqual([st3.exam.requireScreen, st3.exam.tabSwitchLimit], [true, 0]);
+    const a3 = st3.attempt.id;
+    assert.equal((await call('POST', `/api/attempts/${a3}/snapshot`, { image: PIXEL, kind: 'periodic', source: 'screen' }, s3)).status, 200);
+    const ev3 = await call('POST', `/api/attempts/${a3}/events`, { events: [{ type: 'tab_hidden' }] }, s3);
+    assert.deepEqual([ev3.body.status, ev3.body.submitReason, ev3.body.tabSwitches], ['submitted', 'too_many_tab_switches', 1]);
+    const d3 = (await call('GET', `/api/attempts/${a3}`, null, t)).body.attempt;
+    assert.equal(d3.snapshots[0].source, 'screen');
+
+    // One warning allowed (default): first switch is recorded, second submits.
+    const lenient = (await call('POST', '/api/exams', { title: 'Lenient', durationMin: 5, questions: [{ type: 'text', text: 'x' }] }, t)).body.exam;
+    assert.equal(lenient.tabSwitchLimit, 1);
+    const a4 = (await call('POST', `/api/exams/${lenient.id}/start`, {}, s3)).body.attempt.id;
+    assert.equal((await call('POST', `/api/attempts/${a4}/events`, { events: [{ type: 'tab_hidden' }] }, s3)).body.status, 'in_progress');
+    assert.equal((await call('POST', `/api/attempts/${a4}/events`, { events: [{ type: 'tab_hidden' }] }, s3)).body.status, 'submitted');
+
+    // Monitoring gap: flagged once when no photos arrive.
+    const fakeExam = { snapshotSec: 10, requireScreen: true, questions: [], maxViolations: 0 };
+    const fake = { startedAt: 0, events: [], flagCounts: {}, suspicion: 0, violations: 0, status: 'in_progress', lastShotAt: { camera: 0, screen: 100000 } };
+    checkMonitoringGap(fake, fakeExam, 70000);
+    checkMonitoringGap(fake, fakeExam, 80000);
+    assert.deepEqual(fake.events.map((e) => e.type), ['monitoring_gap'], 'camera gap flagged once, screen still fresh');
 
     // Scheduled window.
     const future = await call('POST', '/api/exams', { title: 'Later', durationMin: 5, startAt: new Date(Date.now() + 3600e3).toISOString(), questions: [{ type: 'text', text: 'x' }] }, t);

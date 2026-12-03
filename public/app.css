@@ -71,3 +71,11 @@ video.cam { width: 100%; border-radius: 8px; background: #000; transform: scaleX
 .no-select textarea { user-select: text; -webkit-user-select: text; }
 .q-edit > .row { justify-content: space-between; }
 .q-edit > .row > *, .q-edit .row.shrink > * { flex: 0 1 auto; }
+.overlay.solid { background: var(--bg); }
+#block { z-index: 110; }
+.steps { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 10px; }
+.steps li { display: flex; gap: 12px; align-items: center; justify-content: space-between; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.steps li.done { border-color: var(--ok); background: var(--ok-bg); }
+.steps li.done button { visibility: hidden; }
+.steps li > div { min-width: 0; }
+.snap-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
