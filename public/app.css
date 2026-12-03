@@ -79,3 +79,6 @@ video.cam { width: 100%; border-radius: 8px; background: #000; transform: scaleX
 .steps li.done button { visibility: hidden; }
 .steps li > div { min-width: 0; }
 .snap-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+
+/* Screen integrity check: one solid colour over everything for a moment. */
+#canary { position: fixed; inset: 0; z-index: 300; background: rgb(0, 160, 140); cursor: none; }

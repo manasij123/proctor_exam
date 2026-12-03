@@ -36,6 +36,8 @@ const EVENTS = {
   page_injection: { weight: 3, major: false, label: 'Unknown content added to exam page (extension?)' },
   hidden_timing: { weight: 3, major: false, label: 'Exam page not visible (timing check)' },
   monitoring_gap: { weight: 3, major: false, label: 'Monitoring gap (no photo received)' },
+  screen_overlay: { weight: 10, major: true, label: 'Another app was drawn over the exam (overlay)' },
+  screen_mismatch: { weight: 4, major: false, label: 'Shared screen does not show the exam' },
   tab_return: { weight: 0, major: false, label: 'Returned to exam' },
   reconnect: { weight: 0, major: false, label: 'Resumed exam (reload/reconnect)' },
 };

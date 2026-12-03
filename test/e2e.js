@@ -130,6 +130,27 @@ const PIXEL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////
     // Imported questions are accepted by the server.
     assert.equal((await call('POST', '/api/exams', { title: 'Imported', durationMin: 5, questions: imp.questions }, t)).status, 200);
 
+    // Screen check: a solid frame is clean; an overlay panel is found; a pointer and the share bar are not.
+    const SC = require('../public/screencheck.js');
+    const frame = (w, h, paint) => {
+      const d = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const c = paint(x, y) || SC.COLOR; const i = (y * w + x) * 4;
+        d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+      }
+      return d;
+    };
+    const W = 320, H = 180, DARK = [30, 30, 35];
+    const clean = SC.analyze(frame(W, H, () => null), W, H);
+    assert.ok(clean.match > 0.99 && clean.foreign === 0);
+    const pointerAndBar = SC.analyze(frame(W, H, (x, y) => ((x > 100 && x < 104 && y > 50 && y < 56) || (y > 168 && x > 90 && x < 230) ? DARK : null)), W, H);
+    assert.ok(pointerAndBar.foreign < SC.FOREIGN_FLAG, 'mouse pointer and share bar are ignored');
+    const overlay = SC.analyze(frame(W, H, (x, y) => (x > 110 && x < 200 && y > 5 && y < 160 ? DARK : null)), W, H);
+    assert.ok(overlay.foreign > 0.2 && overlay.match >= SC.COVER_READY && /centre/.test(overlay.where), JSON.stringify(overlay));
+    const otherScreen = SC.analyze(frame(W, H, () => DARK), W, H);
+    assert.ok(otherScreen.match < SC.COVER_READY, 'shared screen without the exam');
+    assert.equal((await call('POST', `/api/attempts/${a4}/events`, { events: [{ type: 'screen_overlay' }] }, s3)).status, 409, 'events after submit are refused');
+
     console.log('All tests passed');
   } finally {
     server.close();

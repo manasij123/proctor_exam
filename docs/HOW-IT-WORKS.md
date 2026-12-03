@@ -53,6 +53,8 @@ To make switching truly impossible, run the exam in a lockdown browser or kiosk 
 | Detector | How | Event |
 |---|---|---|
 | Extension hiding tab switches | `requestAnimationFrame` stops when a page is not shown. A gap of more than 3 s with no visibility event means something hid it | `hidden_timing` |
+| Overlay apps drawn on top of the exam (AI answer boxes that read the screen and are never clicked, so no browser event fires) | **Screen check**: every 15–35 s the page fills the whole fullscreen screen with one teal colour for about half a second and grabs a frame of the shared screen. Anything in that frame that is not teal (ignoring the pointer and Chrome's sharing bar at the bottom) was drawn by another program. Seen twice, 8 s apart, it is flagged and the frame is saved as evidence | `screen_overlay` (major, weight 10) |
+| Shared screen is not the exam screen | Same check: the teal colour never appears in the shared screen (a second monitor was shared, or the capture is frozen). Flagged after two checks | `screen_mismatch` |
 | AI extension popups / widgets | `MutationObserver` on the page: new top-level elements, iframes, shadow roots, or head styles/scripts the exam did not create. Also scanned once at start | `page_injection` |
 | Side panel or docked dev tools | In fullscreen, page width drops below screen width | `page_resized` |
 | Second monitor | `screen.isExtended` (Chrome/Edge) | `multi_monitor` (major) |
@@ -64,6 +66,7 @@ Known false positives, which is why these are not "major":
 - `vm_suspected`: lab PCs without graphics drivers (or used over Remote Desktop) report "Microsoft Basic Render Driver".
 - `page_injection`: legitimate extensions (grammar checkers, password managers) also add elements. In a lab, block extensions by policy and this becomes a clean signal.
 - `hidden_timing`: a frozen or very slow PC.
+- `screen_overlay`: a Windows notification or an antivirus pop-up that stays on screen for both checks. The saved evidence frame shows what it was. Overlays that hide themselves from screen capture (Cluely-style, `WDA_EXCLUDEFROMCAPTURE`) do not appear in any capture, so this check cannot see them: block them with lab software policy or the native agent.
 
 ## What a browser cannot catch (needs a native agent or people)
 

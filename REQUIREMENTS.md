@@ -45,6 +45,7 @@ later (⬜).
 | Auto-submit after too many violations | ✅ | Configurable limit per exam |
 | Entire-screen sharing (required) | ✅ | Window/tab shares rejected; screen captures at intervals and after every tab switch; exam locked if sharing stops |
 | Tab switching off | ✅ | Exam covered on switch; auto-submit after the teacher's limit (0–3 warnings); time away recorded |
+| Overlay apps on top of the exam | ✅ | Screen check: page briefly turns one colour, anything else in the shared screen is flagged with an evidence frame (capture-hidden overlays still need lab lockdown) |
 | Extension / tampering signals | 🟡 | Page injection, side panel, hidden-page timing, virtual camera, VM, monitoring gaps |
 | AI gaze / phone detection | ⬜ | Needs an ML model (e.g. TensorFlow.js, MediaPipe) |
 | Lockdown browser | ⬜ | Browser-only apps cannot block other apps; needs Safe Exam Browser or a desktop app |

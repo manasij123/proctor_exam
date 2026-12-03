@@ -395,6 +395,7 @@
     setTimeout(() => { snapshot('start', 'exam start'); screenShot('start', 'exam start'); }, 1500);
     setInterval(() => { snapshot('periodic'); screenShot('periodic'); }, exam.snapshotSec * 1000);
     if (faceDetector) setInterval(checkFaces, 5000);
+    if (screenStream && window.ScreenCheck) scheduleScreenCheck(5000);
 
     startNoiseMonitor();
   }
@@ -402,7 +403,7 @@
   // Extensions add their own elements (answer popups, side widgets, frames) to the page.
   // Everything the exam page itself shows lives in these known containers.
   function watchPageInjection() {
-    const OWN = new Set(['gate', 'block', 'warn', 'done', 'examUI', 'canvas']);
+    const OWN = new Set(['gate', 'block', 'warn', 'done', 'examUI', 'canvas', 'canary']);
     const describe = (el) => `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${typeof el.className === 'string' && el.className ? '.' + el.className.split(/\s+/)[0] : ''}`.slice(0, 80);
     const foreignTop = (el) => el.nodeType === 1 && !OWN.has(el.id) && el.tagName !== 'SCRIPT' && el.tagName !== 'NOSCRIPT';
     const flag = (el) => report('page_injection', describe(el), 10000);
@@ -486,6 +487,82 @@
     c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
     if (src.close) src.close();
     await upload({ image: c.toDataURL('image/jpeg', 0.5), kind, note, source: 'screen' });
+  }
+
+  // ---------- screen integrity check ----------
+  // For a moment the page covers the whole screen with one colour and looks at the shared screen.
+  // Anything else visible was drawn on top of the browser by another program (AI answer overlays
+  // that are never clicked fire no browser event, but they do show up here).
+  function scheduleScreenCheck(ms) {
+    setTimeout(async () => {
+      if (finished) return;
+      await checkScreen().catch(() => {});
+      scheduleScreenCheck(15000 + Math.random() * 20000);
+    }, ms);
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  async function grabScreen(maxW) {
+    const track = screenStream && screenStream.getVideoTracks()[0];
+    if (!track || track.readyState !== 'live') return null;
+    let src = null;
+    try { if ('ImageCapture' in window) src = await new window.ImageCapture(track).grabFrame(); } catch {}
+    const v = $('#screenVideo');
+    if (!src && v.videoWidth) src = v;
+    if (!src) return null;
+    const w = src.width || src.videoWidth, h = src.height || src.videoHeight;
+    if (!w || !h) return null;
+    const scale = Math.min(1, maxW / w);
+    const c = document.createElement('canvas');
+    c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+    c.getContext('2d', { willReadFrequently: true }).drawImage(src, 0, 0, c.width, c.height);
+    if (src.close) src.close();
+    return c;
+  }
+  let screenChecking = false, overlaySeen = 0, mismatchSeen = 0;
+  async function checkScreen() {
+    if (screenChecking || finished || blocked || !screenLive() || document.hidden || blurAt || !document.fullscreenElement) return;
+    screenChecking = true;
+    const canary = $('#canary');
+    let result = null, evidence = null;
+    try {
+      canary.classList.remove('hidden');
+      await nextFrame();
+      // The capture runs a little behind the page: wait until the colour shows up in it.
+      for (let i = 0; i < 12 && !finished; i++) {
+        await sleep(i ? 120 : 60);
+        const c = await grabScreen(1280);
+        if (!c) break;
+        const small = document.createElement('canvas');
+        small.width = 320; small.height = Math.max(1, Math.round(320 * c.height / c.width));
+        const sctx = small.getContext('2d', { willReadFrequently: true });
+        sctx.drawImage(c, 0, 0, small.width, small.height);
+        const r = ScreenCheck.analyze(sctx.getImageData(0, 0, small.width, small.height).data, small.width, small.height);
+        result = r; evidence = c;
+        if (r.match >= ScreenCheck.COVER_READY) break;
+      }
+    } finally {
+      canary.classList.add('hidden');
+      screenChecking = false;
+    }
+    if (!result || finished || document.hidden || blurAt) return;
+    if (result.match < ScreenCheck.COVER_READY) {
+      // The shared screen never showed the exam: another monitor or a frozen capture.
+      if (++mismatchSeen >= 2) {
+        report('screen_mismatch', `Only ${Math.round(result.match * 100)}% of the shared screen showed the exam`, 60000);
+        if (evidence) upload({ image: evidence.toDataURL('image/jpeg', 0.5), kind: 'event', note: 'shared screen does not show the exam', source: 'screen' });
+        mismatchSeen = 0;
+      }
+      return;
+    }
+    mismatchSeen = 0;
+    if (result.foreign >= ScreenCheck.FOREIGN_FLAG) {
+      // Check again shortly so a passing notification is not flagged.
+      if (++overlaySeen === 1) { setTimeout(() => checkScreen().catch(() => {}), 8000); return; }
+      report('screen_overlay', `${Math.round(result.foreign * 100)}% of the screen covered by another window (${result.where})`, 30000);
+      if (evidence) upload({ image: evidence.toDataURL('image/jpeg', 0.6), kind: 'event', note: 'something drawn over the exam (screen check)', source: 'screen' });
+    }
+    overlaySeen = 0;
   }
 
   function startNoiseMonitor() {
