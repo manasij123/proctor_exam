@@ -21,6 +21,7 @@
   const LS_KEY = 'answers-' + examId;
   const VIRTUAL_CAM = /virtual|obs|manycam|xsplit|snap camera|droidcam|epoccam|ivcam|camo|mmhmm|vcam|splitcam|youcam/i;
   const VM_GPU = /vmware|virtualbox|vbox|parallels|qemu|virgl|hyper-v|microsoft basic render|llvmpipe|swiftshader/i;
+  let ownDialog = false; // true while the browser shows a picker or confirm we opened
   const fmtDur = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
 
   // ---------- setup steps ----------
@@ -36,6 +37,10 @@
   const screenLive = () => !!screenStream && screenStream.getVideoTracks().some((t) => t.readyState === 'live');
 
   async function getCamera() {
+    ownDialog = true;
+    try { return await getCameraInner(); } finally { setTimeout(() => { ownDialog = false; }, 800); }
+  }
+  async function getCameraInner() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Camera is not available. Open the exam over HTTPS in Chrome or Edge.');
     let s;
     try { s = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: true }); }
@@ -49,6 +54,10 @@
   }
 
   async function getScreen() {
+    ownDialog = true;
+    try { return await getScreenInner(); } finally { setTimeout(() => { ownDialog = false; }, 800); }
+  }
+  async function getScreenInner() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error('Screen sharing is not supported in this browser. Use Chrome or Edge on a computer.');
     let s;
     try {
@@ -224,6 +233,7 @@
     if (finished || submitting) return;
     if (!auto) {
       const unanswered = questions.filter((q) => answers[q.id] === undefined).length;
+      ownDialog = true; setTimeout(() => { ownDialog = false; }, 800);
       if (!confirm(unanswered ? `You have ${unanswered} unanswered question(s). Submit anyway?` : 'Submit your exam now? You cannot change answers after this.')) return;
     }
     submitting = true;
@@ -257,7 +267,7 @@
     pendingEvents.push({ type, detail });
   }
   const REASON_MSG = {
-    too_many_tab_switches: 'Your exam was submitted automatically because you switched tabs or windows more than allowed.',
+    too_many_tab_switches: 'Your exam was submitted automatically because you left the exam (switched tabs or clicked another window) more than allowed.',
     too_many_violations: 'Your exam was submitted automatically because of too many proctoring violations.',
   };
   async function flushEvents() {
@@ -274,13 +284,13 @@
     }
   }
 
-  let tabSwitches = 0, awayTotal = 0;
+  let tabSwitches = 0, awayTotal = 0, blurAt = 0;
   function tabLimitText(n) {
     const lim = exam.tabSwitchLimit;
-    if (lim < 0) return `Tab switches: ${n}`;
-    if (lim === 0) return 'Tab switching is not allowed. Leaving this tab submits your exam.';
+    if (lim < 0) return `Times left the exam: ${n}`;
+    if (lim === 0) return 'Leaving the exam is not allowed. Switching tabs or clicking another window submits your exam.';
     const left = lim - n;
-    return left > 0 ? `Tab switches: ${n} of ${lim} allowed` : `Tab switches: ${n} of ${lim}. The next switch submits your exam.`;
+    return left > 0 ? `Times left the exam: ${n} of ${lim} allowed` : `Times left the exam: ${n} of ${lim}. Leaving again submits your exam.`;
   }
   function updateTabState(n) {
     if (typeof n === 'number') tabSwitches = Math.max(tabSwitches, n);
@@ -309,6 +319,7 @@
       lastVisChange = performance.now();
       if (finished) return;
       if (document.hidden) {
+        if (blurAt) { screenShot('event', 'after leaving window'); return; } // same departure, already counted
         hiddenAt = Date.now();
         $('#warnMsg').textContent = 'You left the exam tab.';
         $('#warn').classList.remove('hidden');
@@ -326,11 +337,26 @@
       updateTabState();
       warn(`You left the exam tab for ${fmtDur(secs)}.`);
     });
-    window.addEventListener('blur', () => setTimeout(() => {
-      if (document.hidden || finished) return;
-      report('window_blur', 'Focus left the exam window', 3000);
-      screenShot('event', 'focus left window');
-    }, 300));
+    // Clicking any other window (another app, or an overlay drawn on top of the exam) counts as leaving.
+    const leftWindow = (how) => {
+      if (finished || document.hidden || blurAt || ownDialog || blocked) return;
+      blurAt = Date.now();
+      $('#warnMsg').textContent = 'You clicked outside the exam window.';
+      $('#warn').classList.remove('hidden');
+      report('window_blur', how);
+      flushAnswers().finally(flushEvents);
+      screenShot('event', 'left exam window'); // shows what was clicked, e.g. an overlay in front of the exam
+    };
+    window.addEventListener('blur', () => setTimeout(() => leftWindow('Focus moved to another window'), 300));
+    setInterval(() => { if (!document.hasFocus()) leftWindow('Exam window lost focus'); }, 1000);
+    window.addEventListener('focus', () => {
+      if (!blurAt || finished || document.hidden) return;
+      const secs = Math.round((Date.now() - blurAt) / 1000); blurAt = 0; awayTotal += secs;
+      pendingEvents.push({ type: 'tab_return', awaySec: secs });
+      flushEvents();
+      updateTabState();
+      warn(`You left the exam window for ${fmtDur(secs)}.`);
+    });
     document.addEventListener('fullscreenchange', () => {
       if (!document.fullscreenElement && !finished && !blocked) { report('fullscreen_exit'); warn('You exited fullscreen.'); }
     });

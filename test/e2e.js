@@ -104,7 +104,9 @@ const PIXEL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////
     assert.equal(lenient.tabSwitchLimit, 1);
     const a4 = (await call('POST', `/api/exams/${lenient.id}/start`, {}, s3)).body.attempt.id;
     assert.equal((await call('POST', `/api/attempts/${a4}/events`, { events: [{ type: 'tab_hidden' }] }, s3)).body.status, 'in_progress');
-    assert.equal((await call('POST', `/api/attempts/${a4}/events`, { events: [{ type: 'tab_hidden' }] }, s3)).body.status, 'submitted');
+    // Clicking another window (e.g. an overlay app) counts the same as a tab switch.
+    const left = await call('POST', `/api/attempts/${a4}/events`, { events: [{ type: 'window_blur' }] }, s3);
+    assert.deepEqual([left.body.status, left.body.submitReason, left.body.tabSwitches], ['submitted', 'too_many_tab_switches', 2]);
 
     // Monitoring gap: flagged once when no photos arrive.
     const fakeExam = { snapshotSec: 10, requireScreen: true, questions: [], maxViolations: 0 };

@@ -34,9 +34,9 @@
         <div><label class="check" style="margin-top:34px"><input id="fShuffle" type="checkbox" checked> Shuffle question order</label></div>
       </div>
       <div class="row">
-        <div><label>Tab switching</label>
+        <div><label>Leaving the exam (switching tab or clicking another window)</label>
           <select id="fTabs">
-            <option value="0">Not allowed — first switch submits the exam</option>
+            <option value="0">Not allowed — leaving once submits the exam</option>
             <option value="1" selected>1 warning, then the next switch submits</option>
             <option value="2">2 warnings, then submit</option>
             <option value="3">3 warnings, then submit</option>
@@ -242,7 +242,7 @@ async function openResults(examId) {
     <p><a class="btn secondary" href="/api/exams/${exam.id}/export.csv?token=${encodeURIComponent(Auth.token)}">Download results (CSV)</a>
     <button class="secondary" onclick="openResults('${exam.id}')">Refresh</button></p>`;
   $('#resTable').innerHTML = attempts.length ? `<table>
-    <tr><th>Student</th><th>Status</th><th>Score</th><th>Risk</th><th>Tab switches</th><th>Major violations</th><th>Photos</th><th></th></tr>
+    <tr><th>Student</th><th>Status</th><th>Score</th><th>Risk</th><th>Left exam</th><th>Major violations</th><th>Photos</th><th></th></tr>
     ${attempts.map((a) => `<tr>
       <td>${esc(a.student.name)}<div class="muted">${esc(a.student.rollNo || a.student.email)}</div></td>
       <td>${a.status === 'submitted' ? `<span class="badge ok">Submitted</span><div class="muted">${esc(reasonText(a.submitReason))}</div>` : '<span class="badge warn">In progress</span>'}</td>
@@ -257,7 +257,7 @@ function tabCell(a) {
   const cls = a.tabSwitches >= 3 ? 'danger' : a.tabSwitches ? 'warn' : 'ok';
   return `<span class="badge ${cls}">${a.tabSwitches}×</span>${a.awaySec ? `<div class="muted">away ${fmtDur(a.awaySec)}</div>` : ''}`;
 }
-function reasonText(r) { return { student: 'by student', time_up: 'time up', too_many_violations: 'auto: too many violations', too_many_tab_switches: 'auto: too many tab switches' }[r] || ''; }
+function reasonText(r) { return { student: 'by student', time_up: 'time up', too_many_violations: 'auto: too many violations', too_many_tab_switches: 'auto: left the exam too many times' }[r] || ''; }
 
 async function openAttempt(attemptId) {
   const { attempt: a, exam, eventInfo: info } = await api('GET', '/api/attempts/' + attemptId);
@@ -286,7 +286,7 @@ async function openAttempt(attemptId) {
   $('#attemptBody').innerHTML = `
     <div class="card"><h2>${esc(a.student.name)} <span class="muted">${esc(a.student.rollNo || '')} ${esc(a.student.email)}</span></h2>
       <div class="row"><div>Score: <strong>${a.status === 'submitted' ? `${a.score} / ${a.total}` : 'in progress'}</strong></div>
-      <div>Risk: ${riskBadge(a)}</div><div>Tab switches: <strong>${a.tabSwitches}</strong>${a.awaySec ? ` (away ${fmtDur(a.awaySec)})` : ''}</div><div>Started ${fmtTime(a.startedAt)}</div><div>Submitted ${fmtTime(a.submittedAt)} ${esc(reasonText(a.submitReason))}</div></div>
+      <div>Risk: ${riskBadge(a)}</div><div>Left exam (tab or window): <strong>${a.tabSwitches}</strong>${a.awaySec ? ` (away ${fmtDur(a.awaySec)})` : ''}</div><div>Started ${fmtTime(a.startedAt)}</div><div>Submitted ${fmtTime(a.submittedAt)} ${esc(reasonText(a.submitReason))}</div></div>
       <p>${flagList}</p>
       <div class="muted">Browser: ${esc(a.env && a.env.userAgent)} ${a.env && a.env.screens ? ' · screens: ' + esc(a.env.screens) : ''}</div>
       <p><button class="danger" id="resetBtn">Allow re-attempt (delete this attempt)</button></p></div>

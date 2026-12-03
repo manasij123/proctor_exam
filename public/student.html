@@ -93,9 +93,9 @@ async function join() {
     $('#vJoin').classList.add('hidden'); $('#vCheck').classList.remove('hidden');
     $('#ruleScreen').classList.toggle('hidden', !exam.requireScreen);
     const lim = exam.tabSwitchLimit;
-    $('#ruleTabs').innerHTML = lim === 0 ? '<b>Tab switching is not allowed.</b> Leaving the exam tab or window even once submits your exam.'
-      : lim > 0 ? `<b>Do not switch tabs or windows.</b> The exam is hidden when you leave it, and after ${lim} switch${lim === 1 ? '' : 'es'} the next one submits your exam.`
-      : 'Switching tabs or windows hides the exam and is recorded.';
+    $('#ruleTabs').innerHTML = lim === 0 ? '<b>Do not leave the exam.</b> Switching tabs or clicking any other window or app even once submits your exam.'
+      : lim > 0 ? `<b>Do not leave the exam.</b> Switching tabs or clicking any other window or app hides the exam. After ${lim} time${lim === 1 ? '' : 's'}, leaving again submits your exam.`
+      : 'Switching tabs or clicking another window hides the exam and is recorded.';
     runChecks();
   } catch (e) { $('#joinErr').textContent = e.message; }
 }

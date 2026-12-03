@@ -17,7 +17,7 @@ const TEACHER_CODE = process.env.TEACHER_CODE || crypto.randomBytes(4).toString(
 // toward the exam's auto-submit violation limit.
 const EVENTS = {
   tab_hidden: { weight: 3, major: true, label: 'Switched tab / minimised' },
-  window_blur: { weight: 2, major: false, label: 'Left exam window' },
+  window_blur: { weight: 3, major: true, label: 'Left exam window (clicked another app or overlay)' },
   fullscreen_exit: { weight: 3, major: true, label: 'Exited fullscreen' },
   copy: { weight: 2, major: false, label: 'Copy attempt' },
   paste: { weight: 2, major: false, label: 'Paste attempt' },
@@ -36,7 +36,7 @@ const EVENTS = {
   page_injection: { weight: 3, major: false, label: 'Unknown content added to exam page (extension?)' },
   hidden_timing: { weight: 3, major: false, label: 'Exam page not visible (timing check)' },
   monitoring_gap: { weight: 3, major: false, label: 'Monitoring gap (no photo received)' },
-  tab_return: { weight: 0, major: false, label: 'Returned to exam tab' },
+  tab_return: { weight: 0, major: false, label: 'Returned to exam' },
   reconnect: { weight: 0, major: false, label: 'Resumed exam (reload/reconnect)' },
 };
 
@@ -156,6 +156,10 @@ function deadlineOf(attempt, exam) {
   return d;
 }
 
+// Leaving the exam counts the same whether the student switched tabs or clicked another window
+// (for example an AI overlay app drawn on top of the exam).
+const timesLeft = (a) => ((a.flagCounts && a.flagCounts.tab_hidden) || 0) + ((a.flagCounts && a.flagCounts.window_blur) || 0);
+
 function parseTabLimit(v) {
   if (v === undefined || v === null || v === '') return 1;
   const n = Math.round(Number(v));
@@ -237,7 +241,7 @@ function attemptSummary(a) {
     score: a.score, total: a.total, pendingGrading: a.pendingGrading,
     suspicion: a.suspicion, violations: a.violations, snapshotCount: a.snapshots.length,
     flags: a.flagCounts,
-    tabSwitches: (a.flagCounts && a.flagCounts.tab_hidden) || 0, awaySec: a.awaySec || 0,
+    tabSwitches: timesLeft(a), awaySec: a.awaySec || 0,
   };
 }
 
@@ -368,7 +372,7 @@ app.get('/api/exams/:id/export.csv', auth('teacher'), (req, res, next) => {
   try {
     const exam = ownExam(req, req.params.id);
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = [['Name', 'Email', 'Roll No', 'Status', 'Score', 'Total', 'Pending grading', 'Suspicion score', 'Major violations', 'Tab switches', 'Seconds away', 'Started', 'Submitted', 'Submit reason']];
+    const rows = [['Name', 'Email', 'Roll No', 'Status', 'Score', 'Total', 'Pending grading', 'Suspicion score', 'Major violations', 'Times left exam (tab or window)', 'Seconds away', 'Started', 'Submitted', 'Submit reason']];
     for (const a of db.attempts.filter((x) => x.examId === exam.id).map(attemptSummary)) {
       rows.push([a.student.name, a.student.email, a.student.rollNo, a.status, a.score, a.total, a.pendingGrading, a.suspicion, a.violations, a.tabSwitches, a.awaySec,
         new Date(a.startedAt).toISOString(), a.submittedAt ? new Date(a.submittedAt).toISOString() : '', a.submitReason || '']);
@@ -434,7 +438,7 @@ app.post('/api/exams/:id/start', auth('student'), wrap((req) => {
   save();
   const byId = Object.fromEntries(exam.questions.map((q) => [q.id, q]));
   return {
-    attempt: { id: a.id, answers: a.answers, deadline: deadlineOf(a, exam), serverNow: t, violations: a.violations, tabSwitches: a.flagCounts.tab_hidden || 0 },
+    attempt: { id: a.id, answers: a.answers, deadline: deadlineOf(a, exam), serverNow: t, violations: a.violations, tabSwitches: timesLeft(a) },
     exam: studentExamView(exam),
     // Correct answers are never sent to the browser.
     questions: a.order.map((qid) => byId[qid]).filter(Boolean).map((q) => ({ id: q.id, type: q.type, text: q.text, options: q.options, marks: q.marks })),
@@ -485,7 +489,7 @@ function addEvents(a, exam, events) {
     a.flagCounts[ev.type] = (a.flagCounts[ev.type] || 0) + 1;
     if (info.major) a.violations++;
   }
-  const tabs = a.flagCounts.tab_hidden || 0;
+  const tabs = timesLeft(a);
   if (typeof exam.tabSwitchLimit === 'number' && exam.tabSwitchLimit >= 0 && tabs > exam.tabSwitchLimit) finalize(a, 'too_many_tab_switches');
   else if (exam.maxViolations > 0 && a.violations >= exam.maxViolations) finalize(a, 'too_many_violations');
 }
@@ -497,7 +501,7 @@ app.post('/api/attempts/:id/events', auth('student'), wrap((req) => {
   save();
   return {
     violations: a.violations, maxViolations: exam.maxViolations, status: a.status, submitReason: a.submitReason,
-    tabSwitches: a.flagCounts.tab_hidden || 0, tabSwitchLimit: studentExamView(exam).tabSwitchLimit,
+    tabSwitches: timesLeft(a), tabSwitchLimit: studentExamView(exam).tabSwitchLimit,
   };
 }));
 
